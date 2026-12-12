@@ -62,4 +62,22 @@ Stack: vanilla TypeScript + Vite + MapLibre GL. A framework comes in only when v
 
 ## Deployment
 
-Pushing to `main` builds the site with GitHub Actions (`.github/workflows/pages.yml`) and publishes it with GitHub Pages at [angusmcb.com/aerial](https://angusmcb.com/aerial/). The build uses relative asset paths (`base: './'`), so it works from any sub-path. MapLibre's worker is imported as an asset (`maplibre-gl-worker.mjs?url`), since a Vite build doesn't otherwise copy it.
+Pushing to `main` builds the site with GitHub Actions (`.github/workflows/pages.yml`) and publishes it with GitHub Pages at [angusmcb.com/aerial](https://angusmcb.com/aerial/). Asset paths are relative (`base: './'`), so it works from any sub-path.
+
+## Loading speed
+
+`npm run build` makes the viewer a single `index.html` (about 500 KB gzipped) with everything inlined, so it arrives in one response with nothing further to fetch before the app starts (plugins in `vite.config.ts`):
+
+- **Script and styles** are inlined. The script sits at the end of the body, so the styles and markup are parsed first. The build fails if anything is left un-inlined, or if the code contains `<!--`, which can't be safely escaped inside a script.
+- **Workers** are inlined too. MapLibre's worker is bundled as text and started from a blob; the search-index worker uses Vite's `?worker&inline`.
+- **The basemap style** is fetched from OpenFreeMap at build time and inlined, with its vector source pointing straight at the planet tiles. That skips the style request and the TileJSON request that otherwise come before the first basemap tile.
+  - It names the planet version current at build time, not `planet/latest`. Tiles are cached for 10 years, so with a fixed URL a returning visitor could see tiles from two versions side by side.
+  - OpenFreeMap serves current data for versions it has dropped, so the pinned URL never breaks, but the same mixing could start once it has moved on. The Pages workflow therefore rebuilds weekly (Mondays). GitHub pauses scheduled workflows after 60 days without commits, so after a quiet spell run it by hand from the Actions tab.
+  - If OpenFreeMap can't be reached during a build, the page fetches the style at runtime instead.
+- **A one-line script at the top of the page**, straight after `<meta charset>`:
+  - Requests the footprint archive's header (its first 16 KiB) before the app script is parsed. `mapview.ts` hands that response to PMTiles as its first read. Like PMTiles itself, it skips the cache in Chromium on Windows.
+  - Preloads the basemap sprite (`@2x` on high-DPI screens) and the first glyph ranges, which labels wait for.
+  - Opens a connection to the basemap host, and to TiTiler and the STAC API only when the link opens an image.
+- **Footprints** are added as soon as the style is ready. MapLibre's `load` event waits for the basemap to finish drawing and held them back by about a second. The search index (2.9 MB, from the same host) still waits for the first complete drawing, so it doesn't compete with the first tiles.
+
+The compare page (`compare.html`, a benchmark) is built separately and isn't inlined.

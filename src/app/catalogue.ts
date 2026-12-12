@@ -11,11 +11,14 @@ export interface Entry {
   haystack: string;
 }
 
+// Inlined into the page (as a blob), like everything else.
+import CatalogueWorker from './catalogue.worker.ts?worker&inline';
+
 let loading: Promise<Entry[]> | null = null;
 
 export function loadCatalogue(): Promise<Entry[]> {
   loading ??= new Promise<Entry[]>((resolve, reject) => {
-    const worker = new Worker(new URL('./catalogue.worker.ts', import.meta.url), { type: 'module' });
+    const worker = new CatalogueWorker();
     worker.onmessage = (e: MessageEvent<{ entries?: Entry[]; error?: string }>) => {
       worker.terminate();
       if (e.data.entries) resolve(e.data.entries);

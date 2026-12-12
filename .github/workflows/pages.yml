@@ -5,6 +5,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # Weekly, so the inlined basemap style names a current OpenFreeMap planet
+  # build (old builds are removed after a while; see vite.config.ts).
+  schedule:
+    - cron: '17 4 * * 1'
 
 permissions:
   contents: read

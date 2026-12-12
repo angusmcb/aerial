@@ -1,16 +1,187 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
+import { FOOTPRINTS_PMTILES } from './src/app/oam';
 
-export default defineConfig({
+const shared = {
   // Relative asset URLs: the site is served from a sub-path
   // (angusmcb.com/aerial/ on GitHub Pages) and must work wherever it's put.
   base: './',
   // MapLibre (ESM build) and geotiff both start web workers from URLs relative
   // to their own modules; Vite's dependency pre-bundling breaks those URLs.
   optimizeDeps: { exclude: ['maplibre-gl', 'geotiff'] },
-  build: {
-    rollupOptions: {
-      input: { main: resolve(import.meta.dirname, 'index.html'), compare: resolve(import.meta.dirname, 'compare.html') },
+};
+
+// Two builds (see package.json): the viewer as one self-contained
+// index.html, then the compare page (a benchmark, not tuned) next to it.
+export default defineConfig(({ mode }) =>
+  mode === 'compare'
+    ? {
+        ...shared,
+        build: { emptyOutDir: false, rollupOptions: { input: { compare: resolve(import.meta.dirname, 'compare.html') } } },
+      }
+    : {
+        ...shared,
+        plugins: [basemapStyle(), earlyFetches(), inlineIntoHtml()],
+        build: {
+          assetsInlineLimit: Number.MAX_SAFE_INTEGER,
+          modulePreload: { polyfill: false }, // one script: nothing to preload
+          rollupOptions: { input: { main: resolve(import.meta.dirname, 'index.html') } },
+        },
+      },
+);
+
+const OFM = 'https://tiles.openfreemap.org';
+
+/**
+ * OpenFreeMap's Positron style, fetched once per build (or dev server).
+ * Its vector source is replaced by the planet build current at that moment
+ * (tiles under a versioned URL, cached by browsers for good and never
+ * changed, so a returning visitor never sees tiles of two builds side by
+ * side, as they could with the fixed "latest" URL). OpenFreeMap serves
+ * unknown builds (including ones it has dropped) from its current data, so
+ * this URL keeps working, but its tiles could then mix too: the Pages
+ * workflow rebuilds weekly to move to each new build in good time.
+ * Null if OpenFreeMap couldn't be reached.
+ */
+let basemap: Promise<StyleJson | null> | undefined;
+interface StyleJson {
+  sprite: string;
+  glyphs: string;
+  sources: Record<string, unknown>;
+  layers: { id: string; source?: string }[];
+}
+function loadBasemap(warn: (m: string) => void): Promise<StyleJson | null> {
+  basemap ??= (async () => {
+    const get = async (url: string) => {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+      return r.json();
+    };
+    const [style, tilejson] = await Promise.all([get(`${OFM}/styles/positron`), get(`${OFM}/planet`)]);
+    // (The style's other source, a shaded-relief raster, has no layers in Positron.)
+    style.sources = {
+      openmaptiles: {
+        type: 'vector',
+        tiles: tilejson.tiles,
+        minzoom: tilejson.minzoom,
+        maxzoom: tilejson.maxzoom,
+        bounds: tilejson.bounds,
+        attribution: tilejson.attribution,
+      },
+    };
+    for (const l of style.layers) if (l.source && !style.sources[l.source]) throw new Error(`basemap layer ${l.id} uses ${l.source}`);
+    return style as StyleJson;
+  })().catch((err) => {
+    warn(`basemap style not inlined (${err}); the page will fetch it`);
+    return null;
+  });
+  return basemap;
+}
+
+/**
+ * `virtual:basemap-style`: the style above, inlined, so the map needs no
+ * style request and no TileJSON request after it: its first tiles are
+ * requested as soon as it starts. If OpenFreeMap was unreachable at build
+ * time, the style's URL instead (the page then fetches it as before).
+ */
+function basemapStyle(): Plugin {
+  const id = 'virtual:basemap-style';
+  return {
+    name: 'basemap-style',
+    resolveId: (s) => (s === id ? '\0' + id : undefined),
+    async load(s) {
+      if (s !== '\0' + id) return;
+      const style = await loadBasemap((m) => this.warn(m));
+      return `export default ${JSON.stringify(style ?? `${OFM}/styles/positron`)};`;
     },
-  },
-});
+  };
+}
+
+/**
+ * At the top of the page, before the app's own 1.8 MB script has even been
+ * parsed (meta charset stays first):
+ * - start reading the footprint archive's header, the first thing the map
+ *   and list wait for (mapview.ts picks the response up from
+ *   window.footprintHead). The same 16 KiB range PMTiles reads first, and
+ *   like PMTiles, uncached in Chromium on Windows (its cached range
+ *   responses are unreliable there).
+ * - fetch the basemap's sprite and first glyphs, which labels wait for.
+ * - open connections to the tile hosts; to TiTiler and the STAC API only
+ *   when the link opens an image (otherwise they're first used later).
+ */
+function earlyFetches(): Plugin {
+  return {
+    name: 'early-fetches',
+    async transformIndexHtml() {
+      const style = await loadBasemap(console.warn);
+      const preload: string[] = [];
+      let sprite = '';
+      if (style) {
+        sprite = style.sprite;
+        for (const font of ['Noto Sans Regular', 'Noto Sans Italic'])
+          preload.push(style.glyphs.replace('{fontstack}', encodeURIComponent(font)).replace('{range}', '0-255'));
+      }
+      const js = `(function(){
+var u=navigator.userAgent,noStore=/Windows/.test(u)&&/Chrome|Chromium|Edg|OPR|Brave/.test(u);
+window.footprintHead=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes=0-16383"},cache:noStore?"no-store":"default"}).catch(function(){});
+function link(rel,href,as){var l=document.createElement("link");l.rel=rel;l.href=href;l.crossOrigin="anonymous";if(as)l.as=as;document.head.appendChild(l)}
+var hrefs=${JSON.stringify(preload)},s=${JSON.stringify(sprite)};
+if(s){var r=devicePixelRatio>1?"@2x":"";hrefs.push(s+r+".json",s+r+".png")}
+hrefs.forEach(function(h){link("preload",h,"fetch")});
+link("preconnect","${OFM}");
+if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.org");link("preconnect","https://api.imagery.hotosm.org")}
+})()`;
+      return [
+        { tag: 'meta', attrs: { charset: 'UTF-8' }, injectTo: 'head-prepend' as const },
+        { tag: 'script', children: js.replace(/\n/g, ''), injectTo: 'head-prepend' as const },
+      ];
+    },
+  };
+}
+
+/**
+ * Puts the built script and stylesheet into index.html itself, so the page
+ * arrives as one response (gzipped by the host) with nothing further to
+ * fetch before the app starts. Workers are inlined where they're imported.
+ */
+function inlineIntoHtml(): Plugin {
+  return {
+    name: 'inline-into-html',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_, bundle) {
+      const html = bundle['index.html'];
+      if (html?.type !== 'asset') return;
+      const take = (ref: string) => {
+        const name = ref.replace(/^\.\//, '');
+        const file = bundle[name];
+        if (!file) throw new Error(`inline: ${name} not in bundle`);
+        delete bundle[name];
+        return file.type === 'chunk' ? file.code : String(file.source);
+      };
+      // A closing tag inside the code would end the element early. ("<!--"
+      // could also confuse the parser there; there is none, and escaping it
+      // safely depends on context, so the build fails if one appears.)
+      const guard = (code: string, tag: string) => {
+        if (code.includes('<!--')) throw new Error('inline: "<!--" in inlined code');
+        return code.replace(new RegExp(`</(${tag})`, 'gi'), '<\\/$1');
+      };
+      // The script (1.7 MB, deferred anyway as a module) goes at the end of
+      // the body, so the styles and markup ahead of it are parsed first.
+      const scripts: string[] = [];
+      const page = String(html.source)
+        .replace(/\s*<script type="module" crossorigin src="([^"]+)"><\/script>/g, (_m, src) => {
+          scripts.push(`<script type="module">${guard(take(src), 'script')}</script>`);
+          return '';
+        })
+        .replace(/<link rel="stylesheet" crossorigin href="([^"]+)">/g, (_m, href) => `<style>${guard(take(href), 'style')}</style>`);
+      const end = page.lastIndexOf('</body>');
+      if (end < 0) throw new Error('inline: no </body>');
+      const out = `${page.slice(0, end)}${scripts.join('')}\n  ${page.slice(end)}`;
+      if (/(src|href)="\.\/assets\//.test(out)) throw new Error('inline: index.html still references assets/');
+      const left = Object.keys(bundle).filter((k) => k !== 'index.html');
+      if (left.length) throw new Error(`inline: not inlined: ${left.join(', ')}`);
+      html.source = out;
+    },
+  };
+}

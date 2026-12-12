@@ -661,15 +661,19 @@ createSearch($('#search'), {
   },
 });
 
+// The map's first complete drawing, footprints included.
+const firstDrawn = new Promise<void>((resolve) => map.once('load', () => resolve()));
+
 view.ready.then(async () => {
-  // The search index is 1.4 MB: fetch it shortly after the map's first
-  // tiles, so a first search doesn't wait for it. (Not on 'idle': the
-  // spinning globe never goes idle.)
-  setTimeout(() => {
+  // The search index is 2.9 MB from the footprints' host: fetch it shortly
+  // after the map's first tiles (not before: it would hold them up), so a
+  // first search doesn't wait for it. (Not on 'idle': the spinning globe
+  // never goes idle.)
+  void firstDrawn.then(() => setTimeout(() => {
     const start = () => void loadCatalogue().catch(() => undefined);
     if ('requestIdleCallback' in window) requestIdleCallback(start, { timeout: 2000 });
     else start();
-  }, 1500);
+  }, 1500));
   view.setFilters(state.filters);
   renderFilters();
 

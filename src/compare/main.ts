@@ -1,7 +1,10 @@
 import './stats'; // must wrap fetch before anything else issues requests
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './style.css';
-import { Map as MlMap, type RasterSourceSpecification } from 'maplibre-gl';
+import { Map as MlMap, setWorkerUrl, type RasterSourceSpecification } from 'maplibre-gl';
+// MapLibre's worker isn't copied by a Vite build: emit it as an asset (see app/mapview.ts).
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+setWorkerUrl(maplibreWorkerUrl);
 import { fetchItem, titilerTiles, type OamItem } from '../stac';
 import { registerCog, onCogTile, prefetchHeader, type TileTiming } from './cog';
 import { hostStats, resetHost, quantile, fmtBytes } from './stats';

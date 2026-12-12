@@ -2,10 +2,13 @@
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
 import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
-// Vite build doesn't copy: import it as an asset so it is emitted, and say
-// where it is (without this the built site draws no map data).
-import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
-import { Protocol } from 'pmtiles';
+// Vite build doesn't copy (the built site would draw no map data). Its code
+// is bundled in as text instead (it imports nothing) and started from a
+// blob, which also saves a request.
+import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
+import { FetchSource, PMTiles, Protocol, type RangeResponse, type Source } from 'pmtiles';
+// OpenFreeMap Positron, inlined at build time (see vite.config.ts).
+import basemapStyle from 'virtual:basemap-style';
 import { cleaned } from './edges';
 import {
   FOOTPRINT_LAYER,
@@ -19,7 +22,6 @@ import {
   type Footprint,
 } from './oam';
 
-const BASEMAP = 'https://tiles.openfreemap.org/styles/positron';
 const ACCENT = '#d63f3f';
 const LINE = '#2b5fab';
 /** Footprints smaller than this on screen (px, longest side) also get a dot. */
@@ -27,8 +29,46 @@ const DOT_BELOW_PX = 10;
 
 type Bbox = [number, number, number, number];
 
-setWorkerUrl(maplibreWorkerUrl);
-addProtocol('pmtiles', new Protocol().tile);
+// (Without its source-map comment, which from a blob can only 404.)
+setWorkerUrl(URL.createObjectURL(new Blob([maplibreWorkerCode.replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')], { type: 'text/javascript' })));
+
+/**
+ * The footprint archive, whose first 16 KiB (header and root directory) the
+ * page itself starts fetching before this script runs (window.footprintHead,
+ * see vite.config.ts): this hands that response to PMTiles as its first read.
+ */
+class EarlyStartSource implements Source {
+  private inner: FetchSource;
+  private early: Promise<Response | undefined> | undefined;
+  constructor(url: string, early: Promise<Response | undefined> | undefined) {
+    this.inner = new FetchSource(url);
+    this.early = early;
+  }
+  getKey = () => this.inner.getKey();
+  async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string): Promise<RangeResponse> {
+    const early = offset === 0 && length === 16384 ? this.early : undefined;
+    this.early = undefined; // one use only
+    const r = await early?.catch(() => undefined);
+    if (r?.status === 206) {
+      const e = r.headers.get('ETag');
+      return {
+        data: await r.arrayBuffer(),
+        etag: e && !e.startsWith('W/') ? e : undefined, // as FetchSource: weak ETags don't identify bytes
+        cacheControl: r.headers.get('Cache-Control') ?? undefined,
+        expires: r.headers.get('Expires') ?? undefined,
+      };
+    }
+    // Not a range response (a proxy ignoring Range): stop the download of
+    // the whole archive and read as usual.
+    if (r) void r.body?.cancel();
+    return this.inner.getBytes(offset, length, signal, etag);
+  }
+}
+const protocol = new Protocol();
+const footprintArchive = new PMTiles(new EarlyStartSource(FOOTPRINTS_PMTILES, (window as { footprintHead?: Promise<Response | undefined> }).footprintHead));
+protocol.add(footprintArchive);
+void footprintArchive.getHeader().catch(() => undefined); // start now (it may already be on its way)
+addProtocol('pmtiles', protocol.tile);
 
 export interface MapView {
   map: MlMap;
@@ -49,7 +89,7 @@ export interface MapView {
 }
 
 export function createMapView(container: string, start: { center: [number, number]; zoom: number }): MapView {
-  const map = new MlMap({ container, style: BASEMAP, ...start, attributionControl: false });
+  const map = new MlMap({ container, style: basemapStyle, ...start, attributionControl: false });
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
   // added while an image is selected (most imagery is CC BY).
@@ -133,8 +173,10 @@ export function createMapView(container: string, start: { center: [number, numbe
   map.on('idle', syncThumb);
   map.on('sourcedata', (e) => e.sourceId === current && syncThumb());
 
+  // On 'style.load' rather than 'load': the latter waits until the basemap
+  // has finished drawing, which held the footprints back by a second.
   const ready = new Promise<void>((resolve) =>
-    map.once('load', () => {
+    map.once('style.load', () => {
       map.addSource('footprints', {
         type: 'vector',
         url: `pmtiles://${FOOTPRINTS_PMTILES}`,
