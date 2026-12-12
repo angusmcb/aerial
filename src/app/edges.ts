@@ -1,0 +1,253 @@
+// Removes the dark rim along the edge of imagery.
+//
+// nodata=0 makes TiTiler mask pixels that are exactly 0, but the pixels next
+// to the empty area are rarely exactly 0: overviews averaged with the zeros,
+// and lossy compression, leave a band a few pixels wide with values of about
+// 1-10. Measured on a Vantor strip, 80-90% of pixels in the 1-2 px ring around
+// the transparent area are below 30, against about 1% in the image interior.
+//
+// So: flood outward from the empty area through near-black pixels and make
+// those transparent too. Two kinds of dark:
+// - almost black (brightest channel <= 8): collar. Flooded without limit,
+//   since some files' collar is tens of pixels wide (Satellogic's Bunia).
+// - dark (9-28): the compression rim at the collar's edge, but also deep
+//   terrain shadow (a SkySat image of Bhutan's mountains: a quarter of the
+//   image is 16-28, only 5 pixels <= 8). Flooded only within RIM pixels of
+//   empty or almost-black area, so it can't spread into shadows.
+// Then peel and feather the edge by a pixel each (see below).
+//
+// The flood starts only from real empty area. Very dark image content (deep
+// cloud shadow) can contain pixels that are exactly 0, which nodata=0 also
+// makes transparent: small specks not touching the tile's edge are put back
+// (they are black image pixels), so the flood can't spread from them through
+// the rest of the shadow. Seen on Satellogic's Bunia image, where it cut a
+// shadow-shaped hole in the middle of the image.
+import { addProtocol } from 'maplibre-gl';
+
+const BLACK = 8; // brightest channel at or below this counts as collar
+const DARK = 28; // ... and at or below this as rim, near the collar
+const RIM = 3; // how far (px) the rim reaches from collar or empty area
+const SPECK = 0.01; // inner transparent patches smaller than this share of the tile are image
+
+// Some files' empty surround is white instead (nodata=255 or a white
+// palette index, see oam.ts setNodataValue): the same flood, mirrored, through near-white pixels.
+export type Collar = 'black' | 'white';
+
+export function cleanEdges(img: ImageData, collar: Collar = 'black'): void {
+  const { data, width: w, height: h } = img;
+  // Distance from the collar colour: the brightest channel for black. A
+  // white collar can hold black blocks too ("Nakamiro Cathement Area",
+  // Kampala: nodata=255 leaves them standing in the cleared surround), so
+  // there it is the nearer of black and white.
+  const black = (o: number) => Math.max(data[o], data[o + 1], data[o + 2]);
+  const white = (o: number) => 255 - Math.min(data[o], data[o + 1], data[o + 2]);
+  const off = collar === 'black' ? black : (o: number) => Math.min(black(o), white(o));
+  const n = w * h;
+  const queue = new Int32Array(n);
+  let tail = 0;
+  // Transparent patches: keep those touching the tile's edge or big enough to
+  // be a real gap; seed the flood from them, restore the rest.
+  const seen = new Uint8Array(n);
+  const patch = new Int32Array(n);
+  for (let start = 0; start < n; start++) {
+    if (seen[start] || data[start * 4 + 3] !== 0) continue;
+    let ph = 0;
+    let pt = 0;
+    let edge = false;
+    patch[pt++] = start;
+    seen[start] = 1;
+    while (ph < pt) {
+      const i = patch[ph++];
+      const x = i % w;
+      const y = (i - x) / w;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge = true;
+      const take = (j: number) => {
+        if (!seen[j] && data[j * 4 + 3] === 0) {
+          seen[j] = 1;
+          patch[pt++] = j;
+        }
+      };
+      if (x > 0) take(i - 1);
+      if (x < w - 1) take(i + 1);
+      if (y > 0) take(i - w);
+      if (y < h - 1) take(i + w);
+    }
+    if (edge || pt >= n * SPECK) for (let k = 0; k < pt; k++) queue[tail++] = patch[k];
+    else for (let k = 0; k < pt; k++) data[patch[k] * 4 + 3] = 255;
+  }
+  if (tail === 0 || tail === n) return; // fully opaque or fully empty
+  // Breadth-first, so each pixel is reached at its shortest rim distance.
+  const dist = new Uint8Array(n); // px of rim since the last collar/empty pixel
+  let head = 0;
+  while (head < tail) {
+    const i = queue[head++];
+    const x = i % w;
+    const y = (i - x) / w;
+    const visit = (j: number) => {
+      const o = j * 4;
+      if (data[o + 3] === 0) return;
+      const m = off(o);
+      if (m > DARK) return;
+      if (m > BLACK) {
+        if (dist[i] >= RIM) return;
+        dist[j] = dist[i] + 1;
+      }
+      data[o + 3] = 0;
+      queue[tail++] = j;
+    };
+    if (x > 0) visit(i - 1);
+    if (x < w - 1) visit(i + 1);
+    if (y > 0) visit(i - w);
+    if (y < h - 1) visit(i + w);
+  }
+  // The outermost remaining pixels are part image, part black (brighter than
+  // DARK but still visibly darker: 72 vs 111 on one Vantor strip), which
+  // reads as a dark outline. Peel one pixel, then fade the next to half so
+  // the stair-steps of a slanted edge look smoother.
+  edgeRing(data, w, h, 0);
+  edgeRing(data, w, h, 128);
+}
+
+/** Set the alpha of every visible pixel that touches a transparent one. */
+function edgeRing(data: Uint8ClampedArray, w: number, h: number, alpha: number): void {
+  const ring: number[] = [];
+  const clear = (j: number) => data[j * 4 + 3] === 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (clear(i)) continue;
+      if ((x > 0 && clear(i - 1)) || (x < w - 1 && clear(i + 1)) || (y > 0 && clear(i - w)) || (y < h - 1 && clear(i + w))) ring.push(i);
+    }
+  }
+  for (const i of ring) data[i * 4 + 3] = Math.min(data[i * 4 + 3], alpha);
+}
+
+/**
+ * `clean+https://…` loads the image, cleans its edges and hands MapLibre an
+ * ImageBitmap. Used for TiTiler tiles and the placeholder.
+ */
+addProtocol('clean+https', async (params, abort) => {
+  const res = await fetch(params.url.replace(/^clean\+/, ''), { signal: abort.signal });
+  // TiTiler answers 404 for tiles outside the image: an empty tile, not an error.
+  if (res.status === 404 || res.status === 204) return { data: await createImageBitmap(new ImageData(1, 1)) };
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${params.url}`);
+  return { data: await createImageBitmap(await cleanBlob(await res.blob(), params.url)) };
+});
+
+// Colour tables of palette images (palette.ts), by item ID.
+const palettes = new Map<string, Uint8Array>();
+export function registerPalette(itemId: string, rgb: Uint8Array): void {
+  palettes.set(itemId, rgb);
+}
+const itemOf = (url: string) => /\/items\/([^/]+)\//.exec(url)?.[1] ?? '';
+
+/** Decode, colour (palette images) and clean a TiTiler image. `url` says
+ * which image it is and how it was asked for (nodata=255: white collar). */
+export async function cleanBlob(blob: Blob, url = ''): Promise<OffscreenCanvas> {
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(bitmap, 0, 0);
+  bitmap.close();
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const pal = palettes.get(itemOf(url));
+  if (pal) {
+    // Grey index (R = G = B) -> its colour; alpha stays.
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const k = d[i] * 3;
+      d[i] = pal[k];
+      d[i + 1] = pal[k + 1];
+      d[i + 2] = pal[k + 2];
+    }
+  }
+  // Palette images skip the flood: they arrive lossless with exact indices
+  // and TiTiler has already cut out the surround's index, while their dark
+  // colours (forest at 15,23,7) would flood like a black collar and cut
+  // notches into the image ("Urb. Usuri - Santa Cruz").
+  if (!pal) cleanEdges(img, /[?&]nodata=255\b/.test(url) ? 'white' : 'black');
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+// ---------- <img> elements in the sidebar ----------
+// The list thumbnails and the details image get the same treatment as the
+// map: write them as <img data-clean-src="…"> and call observeCleanImages.
+// Each is fetched and cleaned when it scrolls into view, once per URL.
+
+const cleanedUrls = new Map<string, Promise<string>>();
+const ready = new Map<string, string>(); // finished ones, for a synchronous src
+function cleanedObjectUrl(url: string): Promise<string> {
+  let p = cleanedUrls.get(url);
+  if (!p) {
+    p = (async () => {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      const canvas = await cleanBlob(await res.blob(), url);
+      const objectUrl = URL.createObjectURL(await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 }));
+      ready.set(url, objectUrl);
+      return objectUrl;
+    })();
+    p.catch(() => cleanedUrls.delete(url)); // retry next time
+    cleanedUrls.set(url, p);
+  }
+  return p;
+}
+
+/**
+ * Serve `url` (as an <img data-clean-src>) from an image already being
+ * fetched and cleaned elsewhere, scaled down to `maxSize`: the list
+ * thumbnails come from the map prefetch, so they are ready before the list
+ * is shown and aren't downloaded twice. No-op if `url` is already cached.
+ */
+export function provideClean(url: string, source: Promise<OffscreenCanvas>, maxSize: number): void {
+  if (cleanedUrls.has(url)) return;
+  const p = (async () => {
+    const src = await source;
+    const scale = Math.min(1, maxSize / Math.max(src.width, src.height));
+    const small = new OffscreenCanvas(Math.max(1, Math.round(src.width * scale)), Math.max(1, Math.round(src.height * scale)));
+    const ctx = small.getContext('2d')!;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, 0, 0, small.width, small.height);
+    const objectUrl = URL.createObjectURL(await small.convertToBlob({ type: 'image/webp', quality: 0.9 }));
+    ready.set(url, objectUrl);
+    return objectUrl;
+  })();
+  p.catch(() => cleanedUrls.delete(url)); // the card then fetches its own
+  cleanedUrls.set(url, p);
+}
+
+const io = new IntersectionObserver(
+  (entries) => {
+    for (const e of entries) {
+      if (!e.isIntersecting) continue;
+      const img = e.target as HTMLImageElement;
+      io.unobserve(img);
+      const url = img.dataset.cleanSrc!;
+      cleanedObjectUrl(url)
+        .then((u) => img.dataset.cleanSrc === url && (img.src = u))
+        .catch(() => {
+          if (img.dataset.cleanSrc !== url) return;
+          // Fall back to the raw image; if TiTiler can't render it either
+          // (it answers 500 for some files), show an empty tile, not a broken icon.
+          img.onerror = () => img.classList.add('failed');
+          img.src = url;
+        });
+    }
+  },
+  // Relative to the sidebar's scrolling list (a margin on the window would
+  // not reach cards scrolled out of the list): start about 15 cards ahead.
+  { root: document.getElementById('content'), rootMargin: '1400px 0px' },
+);
+
+export function observeCleanImages(root: ParentNode): void {
+  root.querySelectorAll<HTMLImageElement>('img[data-clean-src]:not([src])').forEach((img) => {
+    // Already cleaned: set it now, before the next paint, so a re-rendered
+    // panel never shows an empty frame.
+    const done = ready.get(img.dataset.cleanSrc!);
+    if (done) img.src = done;
+    else io.observe(img);
+  });
+}
+
+export const cleaned = (url: string) => `clean+${url}`;

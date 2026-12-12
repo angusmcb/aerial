@@ -1,0 +1,616 @@
+// The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
+// the one selected image (a 512 px placeholder, then TiTiler tiles).
+import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike } from 'maplibre-gl';
+// MapLibre starts its worker from a file next to its own module, which a
+// Vite build doesn't copy: import it as an asset so it is emitted, and say
+// where it is (without this the built site draws no map data).
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+import { Protocol } from 'pmtiles';
+import { cleaned } from './edges';
+import {
+  FOOTPRINT_LAYER,
+  FOOTPRINTS_PMTILES,
+  PREVIEW_MIN_ZOOM,
+  footprintFilter,
+  nativeZoom,
+  previewUrl,
+  tileUrl,
+  type Filters,
+  type Footprint,
+} from './oam';
+
+const BASEMAP = 'https://tiles.openfreemap.org/styles/positron';
+const ACCENT = '#d63f3f';
+const LINE = '#2b5fab';
+/** Footprints smaller than this on screen (px, longest side) also get a dot. */
+const DOT_BELOW_PX = 10;
+
+type Bbox = [number, number, number, number];
+
+setWorkerUrl(maplibreWorkerUrl);
+addProtocol('pmtiles', new Protocol().tile);
+
+export interface MapView {
+  map: MlMap;
+  ready: Promise<void>;
+  warmTiles(f: Footprint, bbox: Bbox | undefined, nodata: boolean, max?: number): void;
+  setFilters(f: Filters): void;
+  setSelected(f: Footprint | null, opts?: { bbox?: Bbox; nodata?: boolean }): void;
+  setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void;
+  setHover(id: string | null): void;
+  setDuplicates(ids: string[]): void;
+  addShape(f: Footprint, geometry: GeoJSON.Polygon): void;
+  visibleFootprints(): { shown: MapGeoJSONFeature[]; total: number };
+  /** exact: footprints containing the point; near: dots within a few px. */
+  footprintsAt(point: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] };
+  previewLoaded(): boolean;
+  /** Detected buildings over the selected image (a PMTiles URL), or none. */
+  setBuildings(pmtiles: string | null, visible: boolean): void;
+}
+
+export function createMapView(container: string, start: { center: [number, number]; zoom: number }): MapView {
+  const map = new MlMap({ container, style: BASEMAP, ...start, attributionControl: false });
+  // Credits sit behind the (i) button until clicked. The basemap's own
+  // credit comes from its style; the shown image's provider and licence are
+  // added while an image is selected (most imagery is CC BY).
+  let attribution: AttributionControl | null = null;
+  let credit = '\u0000';
+  function setAttribution(extra: string[]): void {
+    if (extra.join() === credit) return; // re-selecting the same image: leave it as the user had it
+    credit = extra.join();
+    if (attribution) map.removeControl(attribution);
+    attribution = new AttributionControl({ compact: true, customAttribution: extra });
+    map.addControl(attribution, 'bottom-right');
+    collapseAttribution();
+  }
+  // MapLibre opens a compact control on wide maps at first; close it.
+  const collapseAttribution = () =>
+    map.getContainer().querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+  setAttribution([]);
+  // MapLibre re-opens it as the style and sources arrive; keep it closed
+  // until the map first settles, after which only the user toggles it.
+  map.on('styledata', collapseAttribution);
+  map.once('idle', () => {
+    collapseAttribution();
+    map.off('styledata', collapseAttribution);
+  });
+  // A globe when zoomed out, so world views aren't stretched at the poles;
+  // MapLibre blends into flat Web Mercator as you zoom in (by about z12).
+  // Set as soon as the style arrives, before the first frame is drawn.
+  // Point labels turn with the globe, like writing on it; once the map is
+  // flat (zoom 6) they stand upright again, as usual for a rotated map.
+  // (A layout property, so it can't follow zoom in the style itself.)
+  const pointLabels: string[] = [];
+  let labelsOnGlobe: boolean | null = null;
+  const alignLabels = () => {
+    const onGlobe = map.getZoom() < 6;
+    if (onGlobe === labelsOnGlobe) return;
+    labelsOnGlobe = onGlobe;
+    for (const id of pointLabels) map.setLayoutProperty(id, 'text-rotation-alignment', onGlobe ? 'map' : 'viewport');
+  };
+  map.on('zoom', alignLabels);
+  map.once('style.load', () => {
+    map.setProjection({ type: 'globe' });
+    // Draw basemap labels and icons on the surface rather than upright in
+    // the screen: on the globe they curve and foreshorten with the Earth
+    // towards its edge instead of floating over it. Flat and unpitched (all
+    // zooms where the globe has blended into Mercator) this looks the same.
+    for (const l of map.getStyle().layers) {
+      if (l.type !== 'symbol') continue;
+      map.setLayoutProperty(l.id, 'text-pitch-alignment', 'map');
+      map.setLayoutProperty(l.id, 'icon-pitch-alignment', 'map');
+      if (l.layout?.['symbol-placement'] && l.layout['symbol-placement'] !== 'point') continue;
+      pointLabels.push(l.id);
+      const globe = globeTextSize(l.layout?.['text-size'], l.minzoom ?? 0);
+      if (globe) {
+        map.setLayoutProperty(l.id, 'text-size', globe.size);
+        if (l.paint?.['text-opacity'] == null) map.setPaintProperty(l.id, 'text-opacity', globe.opacity);
+      }
+      if (SOFT_LABELS.test(l.id)) {
+        map.setPaintProperty(l.id, 'text-color', SOFT_LABEL_COLOR);
+        map.setLayoutProperty(l.id, 'text-font', ['Noto Sans Regular']);
+      }
+    }
+    alignLabels();
+  });
+  let hoverId: string | null = null;
+  let current: string | null = null; // source/layer id of the selected image's tiles
+  let thumbFor: string | null = null; // which preview the placeholder belongs to
+  let seq = 0;
+
+  // A source can be gone by the time an event about it arrives (quick
+  // switching removes old previews); MapLibre throws if asked about it.
+  const loaded = (id: string | null) => !!id && !!map.getSource(id) && map.isSourceLoaded(id);
+  const firstSymbol = () => map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
+
+  // The placeholder's edge pixels blend image and nodata into a dark rim that
+  // sticks out past the sharp tiles, so it shows only until they have loaded.
+  function syncThumb(): void {
+    if (!map.getLayer('thumb')) return;
+    const tilesReady = map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(current);
+    map.setLayoutProperty('thumb', 'visibility', thumbFor && thumbFor === current && !tilesReady ? 'visible' : 'none');
+  }
+  map.on('idle', syncThumb);
+  map.on('sourcedata', (e) => e.sourceId === current && syncThumb());
+
+  const ready = new Promise<void>((resolve) =>
+    map.once('load', () => {
+      map.addSource('footprints', {
+        type: 'vector',
+        url: `pmtiles://${FOOTPRINTS_PMTILES}`,
+        attribution: 'Footprints: <a href="https://openaerialmap.org" target="_blank" rel="noopener">OpenAerialMap</a>',
+        promoteId: { [FOOTPRINT_LAYER]: '_id' },
+      });
+
+      // Imagery sits under the basemap labels.
+      map.addSource('thumb', { type: 'image', url: blankPng(), coordinates: [[0, 0.0001], [0.0001, 0.0001], [0.0001, 0], [0, 0]] });
+      map.addLayer({ id: 'thumb', type: 'raster', source: 'thumb', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 } }, firstSymbol());
+
+      // Layer order, bottom to top: footprint outlines and dots, the
+      // placeholder and previews, the hovered outline, basemap labels.
+      // Outlines sit under the imagery so neighbours don't draw lines across
+      // the selected image; the selected image itself gets no outline, since
+      // its own edge shows where it is (and rectangles never match it).
+      const fp = { source: 'footprints', 'source-layer': FOOTPRINT_LAYER } as const;
+      const hover = ['boolean', ['feature-state', 'hover'], false] as ExpressionSpecification;
+      const below = 'thumb';
+      const labels = firstSymbol(); // before fp-dot, itself a symbol layer
+      // Invisible and unfiltered: lets the list say how many images the filters hide.
+      map.addLayer({ id: 'fp-all', type: 'fill', ...fp, paint: { 'fill-opacity': 0 } }, below);
+      // Transparent: for hit-testing and the list query. Any tint here stacks
+      // across overlapping footprints and veils the imagery.
+      map.addLayer({ id: 'fp-fill', type: 'fill', ...fp, paint: { 'fill-color': LINE, 'fill-opacity': 0 } }, below);
+      map.addLayer(
+        { id: 'fp-line', type: 'line', ...fp, paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': lineOpacity(null) } },
+        below,
+      );
+      // True outlines traced from each prefetched placeholder; the image's
+      // rectangle in fp-line hides then (feature-state "shaped").
+      map.addSource('shapes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, promoteId: '_id' });
+      map.addLayer(
+        { id: 'shape-line', type: 'line', source: 'shapes', paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': shapeOpacity(null) } },
+        below,
+      );
+      map.addImage('dot', dotImage(), { sdf: true, pixelRatio: 2 });
+      map.addLayer(
+        {
+          id: 'fp-dot',
+          type: 'symbol',
+          ...fp,
+          layout: { 'icon-image': 'dot', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-pitch-alignment': 'map' },
+          paint: {
+            'icon-color': ['case', hover, ACCENT, LINE],
+            'icon-opacity': ['case', ['!', ['boolean', ['feature-state', 'small'], false]], 0, DUP, 0, hover, 1, 0.55],
+          },
+        },
+        below,
+      );
+      void labels;
+      resolve();
+    }),
+  );
+
+  function setFilters(f: Filters): void {
+    const filter = footprintFilter(f);
+    for (const id of ['fp-fill', 'fp-line', 'fp-dot', 'shape-line']) map.setFilter(id, filter);
+  }
+
+  function removePreview(id: string | null): void {
+    if (!id) return;
+    if (map.getLayer(id)) map.removeLayer(id);
+    if (map.getSource(id)) map.removeSource(id);
+  }
+
+  /**
+   * Switching images without a blank frame: the new image's tiles go in a new
+   * source on top, with its placeholder just under them, and the old image
+   * stays until the placeholder or the new tiles are on screen.
+   */
+  function imageCredit(f: Footprint): string {
+    const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+    const licence = f.license ? ` (${esc(f.license)})` : '';
+    return `Imagery © ${esc(f.provider)}${licence}`;
+  }
+
+  // The selected image's outline is hidden only once its image is on screen
+  // (placeholder or tiles): hidden on click, it left an empty gap of about a
+  // second while the preview was fetched and cleaned. An image that never
+  // draws (an empty or damaged file) keeps its outline.
+  let selectedId: string | null = null;
+  let coveredId: string | null = null;
+  function setOutlines(hiddenId: string | null): void {
+    map.setPaintProperty('fp-line', 'line-opacity', lineOpacity(hiddenId));
+    map.setPaintProperty('shape-line', 'line-opacity', shapeOpacity(hiddenId));
+  }
+  function markCovered(): void {
+    if (!selectedId || coveredId === selectedId) return;
+    coveredId = selectedId;
+    setOutlines(selectedId);
+  }
+  map.on('sourcedata', (e) => {
+    if (!current || !selectedId) return;
+    const thumbUp = e.sourceId === 'thumb' && thumbFor === current && map.isSourceLoaded('thumb');
+    // Below PREVIEW_MIN_ZOOM the tile source has nothing to load, so "loaded" means nothing.
+    const tilesUp = e.sourceId === current && map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(current);
+    if (thumbUp || tilesUp) markCovered();
+  });
+
+  function setSelected(f: Footprint | null, opts: { bbox?: Bbox; nodata?: boolean } = {}): void {
+    setAttribution(f ? [imageCredit(f)] : []);
+    // Re-selecting the image on screen (a new stretch) keeps it covered.
+    if ((f?.id ?? null) !== selectedId) {
+      selectedId = f?.id ?? null;
+      coveredId = null;
+      setOutlines(null);
+    }
+    const old = current;
+    if (!f) {
+      removePreview(old);
+      current = thumbFor = null;
+      syncThumb();
+      return;
+    }
+    const id = `preview-${++seq}`;
+    const lat = opts.bbox ? (opts.bbox[1] + opts.bbox[3]) / 2 : map.getCenter().lat;
+    map.addSource(id, {
+      type: 'raster',
+      tiles: [cleaned(tileUrl(f, opts.nodata ?? true))],
+      tileSize: 256,
+      minzoom: PREVIEW_MIN_ZOOM,
+      maxzoom: nativeZoom(f.gsd, lat),
+      ...(opts.bbox ? { bounds: opts.bbox } : {}),
+    });
+    map.moveLayer('thumb', firstSymbol());
+    map.addLayer({ id, type: 'raster', source: id }, firstSymbol());
+    raiseBuildings();
+    current = id;
+    thumbFor = null;
+    if (opts.bbox) setPlaceholder(f, opts.bbox, opts.nodata ?? true);
+    if (old) retireWhenCovered(old, id);
+    syncThumb();
+  }
+
+  function retireWhenCovered(old: string, next: string): void {
+    const done = () => {
+      map.off('sourcedata', check);
+      clearTimeout(timer);
+      removePreview(old);
+    };
+    const check = (e: { sourceId?: string }) => {
+      if (current !== next) return done(); // superseded by a later click
+      const thumbUp = e.sourceId === 'thumb' && thumbFor === next && map.isSourceLoaded('thumb');
+      const tilesUp = e.sourceId === next && loaded(next);
+      if (thumbUp || tilesUp) done();
+    };
+    map.on('sourcedata', check);
+    const timer = setTimeout(done, 2000);
+  }
+
+  // ---------- detected buildings ----------
+  // Drawn over the imagery, under the labels: a light fill so the roofs show
+  // through, and a magenta outline, a colour imagery almost never has.
+  const BUILDING = '#ff1fd2';
+  let buildingsUrl: string | null = null;
+  function raiseBuildings(): void {
+    for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.moveLayer(id, firstSymbol());
+  }
+  function setBuildings(pmtiles: string | null, visible: boolean): void {
+    if (pmtiles !== buildingsUrl) {
+      for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource('bld')) map.removeSource('bld');
+      buildingsUrl = pmtiles;
+      if (pmtiles) {
+        // The archive's own z12-16; MapLibre overzooms past 16.
+        map.addSource('bld', { type: 'vector', url: `pmtiles://${pmtiles}` });
+        const src = { source: 'bld', 'source-layer': 'buildings' } as const;
+        map.addLayer({ id: 'bld-fill', type: 'fill', ...src, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
+        map.addLayer(
+          {
+            id: 'bld-line',
+            type: 'line',
+            ...src,
+            paint: { 'line-color': BUILDING, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 18, 2] },
+          },
+          firstSymbol(),
+        );
+      }
+    }
+    for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+  }
+
+  /** A 512 px whole-image render, warped to Web Mercator so it fits the bbox. */
+  function setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void {
+    if (!current) return;
+    const [w, s, e, n] = bbox;
+    const src = map.getSource('thumb') as unknown as { updateImage(o: { url: string; coordinates: number[][] }): void };
+    src.updateImage({ url: cleaned(previewUrl(f, 512, true, nodata)), coordinates: [[w, n], [e, n], [e, s], [w, s]] });
+    thumbFor = current;
+    syncThumb();
+  }
+
+  function setHover(id: string | null): void {
+    if (hoverId === id) return;
+    const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
+    if (hoverId) {
+      map.setFeatureState({ ...target, id: hoverId }, { hover: false });
+      map.setFeatureState({ source: 'shapes', id: hoverId }, { hover: false });
+    }
+    hoverId = id;
+    if (id) {
+      map.setFeatureState({ ...target, id }, { hover: true });
+      map.setFeatureState({ source: 'shapes', id }, { hover: true });
+    }
+  }
+
+  // Every traced outline so far, whatever the view: the source only grows,
+  // so panning never rebuilds it. New outlines are batched, and each image's
+  // rectangle is hidden only once the source has its outline, so the two
+  // never both vanish (or both show) for a frame.
+  const shapeFeatures: GeoJSON.Feature[] = [];
+  let pendingShapes: string[] = [];
+  let flushTimer = 0;
+  function addShape(f: Footprint, geometry: GeoJSON.Polygon): void {
+    // The properties footprintFilter reads, so filters apply to outlines too.
+    const properties = { _id: f.id, collection: f.collection, platform: f.platform, acquisition_end: f.date, gsd: f.gsd, license: f.license };
+    shapeFeatures.push({ type: 'Feature', properties, geometry });
+    pendingShapes.push(f.id);
+    if (!flushTimer) flushTimer = window.setTimeout(flushShapes, 300);
+  }
+  function flushShapes(): void {
+    flushTimer = 0;
+    const ids = pendingShapes;
+    pendingShapes = [];
+    const src = map.getSource('shapes') as unknown as { setData(d: GeoJSON.FeatureCollection): void } | undefined;
+    if (!src) return;
+    src.setData({ type: 'FeatureCollection', features: shapeFeatures });
+    const onLoad = (e: { sourceId?: string; isSourceLoaded?: boolean }) => {
+      if (e.sourceId !== 'shapes' || !map.isSourceLoaded('shapes')) return;
+      map.off('sourcedata', onLoad);
+      const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
+      for (const id of ids) {
+        map.setFeatureState({ ...target, id }, { shaped: true });
+        if (dupIds.has(id)) map.setFeatureState({ source: 'shapes', id }, { dup: true });
+      }
+      if (hoverId) map.setFeatureState({ source: 'shapes', id: hoverId }, { hover: true });
+    };
+    map.on('sourcedata', onLoad);
+  }
+
+  // Second copies of a scene (see dedupe) keep their hit area, which the list
+  // de-duplicates anyway, but draw nothing, so each scene has one outline.
+  let dupIds = new Set<string>();
+  function setDuplicates(ids: string[]): void {
+    const next = new Set(ids);
+    const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
+    for (const id of dupIds)
+      if (!next.has(id)) {
+        map.setFeatureState({ ...target, id }, { dup: false });
+        map.setFeatureState({ source: 'shapes', id }, { dup: false });
+      }
+    for (const id of next)
+      if (!dupIds.has(id)) {
+        map.setFeatureState({ ...target, id }, { dup: true });
+        map.setFeatureState({ source: 'shapes', id }, { dup: true });
+      }
+    dupIds = next;
+  }
+
+  function visibleFootprints(): { shown: MapGeoJSONFeature[]; total: number } {
+    const shown = map.queryRenderedFeatures({ layers: ['fp-fill'] });
+    const all = new Set(map.queryRenderedFeatures({ layers: ['fp-all'] }).map((f) => f.properties._id));
+    return { shown, total: all.size };
+  }
+
+  function footprintsAt([x, y]: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] } {
+    const exact = map.queryRenderedFeatures([x, y], { layers: ['fp-fill'] });
+    // Dots get a few pixels of slop; hidden ones (big footprints) don't count.
+    const r = 6;
+    const near = map
+      .queryRenderedFeatures([[x - r, y - r], [x + r, y + r]], { layers: ['fp-dot'] })
+      .filter((f) => smallIds.has(String(f.properties._id)));
+    return { exact, near };
+  }
+
+  /**
+   * Which footprints are small on screen (feature-state "small", which shows
+   * their dot). It depends on zoom alone, from each footprint's size on the
+   * ground, and covers every loaded footprint, not just those in view: so
+   * panning never changes it, and footprints arriving at the edge (or over
+   * the globe's horizon) already have their dot. Updated as zoom changes
+   * and as footprint tiles load.
+   */
+  const extents = new Map<string, Bbox>(); // footprint id -> lon/lat bbox, merged across tiles
+  let smallIds = new Set<string>();
+  let smallAtZoom = NaN;
+  function collectExtents(): void {
+    for (const f of map.querySourceFeatures('footprints', { sourceLayer: FOOTPRINT_LAYER })) {
+      const id = String(f.properties._id);
+      const b = geometryBbox(f.geometry, extents.get(id));
+      if (b) extents.set(id, b);
+    }
+  }
+  function updateSmall(force = false): void {
+    const z = map.getZoom();
+    if (!force && z === smallAtZoom) return;
+    smallAtZoom = z;
+    // Equator length in px: the globe is about 144 * 2^z px across
+    // (measured), so pi times that. Flat Mercator (512 * 2^z) takes over
+    // only at zooms where footprints are far bigger than a dot anyway.
+    const worldPx = Math.PI * 144 * 2 ** z;
+    const next = new Set<string>();
+    for (const [id, [w, s, e, n]] of extents) {
+      const ground = Math.max((e - w) * Math.cos((((s + n) / 2) * Math.PI) / 180), n - s);
+      if ((ground / 360) * worldPx < DOT_BELOW_PX) next.add(id);
+    }
+    const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
+    for (const id of smallIds) if (!next.has(id)) map.setFeatureState({ ...target, id }, { small: false });
+    for (const id of next) if (!smallIds.has(id)) map.setFeatureState({ ...target, id }, { small: true });
+    smallIds = next;
+  }
+  let tilesPending = 0;
+  map.on('sourcedata', (e) => {
+    if (e.sourceId !== 'footprints' || !e.tile || tilesPending) return;
+    // Batch a burst of tile loads into one pass.
+    tilesPending = requestAnimationFrame(() => {
+      tilesPending = 0;
+      collectExtents();
+      updateSmall(true);
+    });
+  });
+  map.on('zoom', () => updateSmall());
+
+  /**
+   * Fetch the tiles `f` would show in the current view, into the browser's
+   * HTTP cache (TiTiler sends max-age=3600), so switching to it draws them
+   * from cache. Same URLs as the tile source, at the zoom MapLibre would
+   * pick for a 256 px raster source; at most `max` tiles.
+   */
+  const warmed = new Set<string>();
+  function warmTiles(f: Footprint, bbox: Bbox | undefined, nodata: boolean, max = 12): void {
+    const zoom = map.getZoom();
+    if (zoom < PREVIEW_MIN_ZOOM || !bbox) return;
+    const b = map.getBounds();
+    const w = Math.max(b.getWest(), bbox[0]);
+    const e = Math.min(b.getEast(), bbox[2]);
+    const s = Math.max(b.getSouth(), bbox[1]);
+    const n = Math.min(b.getNorth(), bbox[3]);
+    if (w >= e || s >= n) return;
+    const z = Math.min(Math.round(zoom + 1), nativeZoom(f.gsd, (s + n) / 2));
+    const x = (lon: number) => Math.floor(((lon + 180) / 360) * 2 ** z);
+    const y = (lat: number) => {
+      const r = (lat * Math.PI) / 180;
+      return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z);
+    };
+    // Centre outwards, so a capped set covers the middle of the view.
+    const cx = (x(w) + x(e)) / 2;
+    const cy = (y(n) + y(s)) / 2;
+    const tiles: Array<[number, number]> = [];
+    for (let tx = x(w); tx <= x(e); tx++) for (let ty = y(n); ty <= y(s); ty++) tiles.push([tx, ty]);
+    tiles.sort((a, c) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(c[0] - cx, c[1] - cy));
+    const template = tileUrl(f, nodata);
+    for (const [tx, ty] of tiles.slice(0, max)) {
+      const url = template.replace('{z}', String(z)).replace('{x}', String(tx)).replace('{y}', String(ty));
+      if (warmed.has(url)) continue;
+      warmed.add(url);
+      fetch(url).catch(() => warmed.delete(url));
+    }
+  }
+
+  return {
+    map,
+    ready,
+    warmTiles,
+    setFilters,
+    setSelected,
+    setPlaceholder,
+    setHover,
+    setDuplicates,
+    addShape,
+    visibleFootprints,
+    footprintsAt,
+    previewLoaded: () => !current || loaded(current),
+    setBuildings,
+  };
+}
+
+/** Outlines stay visible while browsing; with an image selected the others
+ * fade so they don't draw over it, except the one under the pointer. */
+const DUP = ['boolean', ['feature-state', 'dup'], false] as ExpressionSpecification;
+
+// ---------- labels written on the globe ----------
+// A label printed on the Earth shrinks with it as you zoom out. Positron's
+// labels barely do (countries 9 -> 17 px over three levels), so on the whole
+// globe they hover at a fixed size over a shrinking Earth. Here each label
+// keeps the style's size from where it first appears upwards, and below that
+// halves per level with the globe, fading out once too small to read. They
+// never grow past the style: this is a map of imagery, not of names (a
+// version that let them grow up to 1.5x made the globe a map of country
+// names). Place names are also softened (see SOFT_LABELS).
+const GLOBE_LABEL_UNTIL = 7; // only labels that appear on the globe
+// Place names, softened from Positron's black (bold for countries and
+// capitals) to dark grey regular, so the imagery leads. Size still ranks them.
+const SOFT_LABEL_COLOR = '#6b6b6b';
+const SOFT_LABELS = /^label_(country|city|town|village|other)/;
+
+/** text-size: a number, or a zoom interpolation of numbers. */
+function sizeAt(size: unknown, z: number): number | null {
+  if (typeof size === 'number') return size;
+  if (!Array.isArray(size) || size[0] !== 'interpolate' || !Array.isArray(size[2]) || size[2][0] !== 'zoom') return null;
+  const base = size[1][0] === 'exponential' ? (size[1][1] as number) : 1;
+  const stops = size.slice(3) as number[];
+  if (stops.some((v) => typeof v !== 'number')) return null; // data-driven
+  if (z <= stops[0]) return stops[1];
+  for (let i = 0; i + 2 < stops.length; i += 2) {
+    const [z0, v0, z1, v1] = [stops[i], stops[i + 1], stops[i + 2], stops[i + 3]];
+    if (z > z1) continue;
+    const t = base === 1 ? (z - z0) / (z1 - z0) : (base ** (z - z0) - 1) / (base ** (z1 - z0) - 1);
+    return v0 + t * (v1 - v0);
+  }
+  return stops[stops.length - 1];
+}
+
+const LEGIBLE = 7; // px: smaller labels fade out
+
+function globeTextSize(size: unknown, minzoom: number): { size: ExpressionSpecification; opacity: ExpressionSpecification } | null {
+  const stops = Array.isArray(size) ? (size.slice(3) as number[]) : [];
+  const first = Array.isArray(size) ? Math.max(minzoom, stops[0]) : minzoom;
+  if (first >= GLOBE_LABEL_UNTIL) return null;
+  const start = sizeAt(size, first);
+  if (start == null) return null;
+  // Doubling per level up to where it appears, then the style's own size. Sampled every quarter level (exponential base 2
+  // between samples is exact for the doubling part).
+  const out: number[] = [];
+  for (let z = first - 4; z <= 16; z += 0.25) out.push(z, Math.min(start * 2 ** (z - first), sizeAt(size, z)!));
+  const legible = first - Math.log2(start / LEGIBLE); // where it shrinks to LEGIBLE
+  return {
+    size: ['interpolate', ['exponential', 2], ['zoom'], ...out] as ExpressionSpecification,
+    opacity: ['interpolate', ['linear'], ['zoom'], legible - 0.4, 0, legible, 1],
+  };
+}
+
+const SHAPED = ['boolean', ['feature-state', 'shaped'], false] as ExpressionSpecification;
+const HOVER = ['boolean', ['feature-state', 'hover'], false] as ExpressionSpecification;
+
+/** All outlines sit under the imagery; the selected image has none. */
+function shapeOpacity(selectedId: string | null): ExpressionSpecification {
+  if (!selectedId) return ['case', DUP, 0, HOVER, 1, 0.8];
+  return ['case', DUP, 0, ['==', ['get', '_id'], selectedId], 0, HOVER, 1, 0.4];
+}
+
+function lineOpacity(selectedId: string | null): ExpressionSpecification {
+  return ['case', DUP, 0, SHAPED, 0, shapeOpacity(selectedId)];
+}
+
+/** Lng/lat extent of a (tile-clipped) geometry, merged into `into`. */
+function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
+  const b: Bbox = into ? [...into] : [Infinity, Infinity, -Infinity, -Infinity];
+  const visit = (c: unknown): void => {
+    if (typeof (c as number[])[0] === 'number') {
+      const [x, y] = c as number[];
+      if (x < b[0]) b[0] = x;
+      if (y < b[1]) b[1] = y;
+      if (x > b[2]) b[2] = x;
+      if (y > b[3]) b[3] = y;
+    } else for (const d of c as unknown[]) visit(d);
+  };
+  if ('coordinates' in g) visit(g.coordinates);
+  return b[0] <= b[2] ? b : undefined;
+}
+
+export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18): void {
+  map.fitBounds(bbox, { padding: 60, maxZoom, duration: 600 });
+}
+
+function dotImage(): ImageData {
+  const size = 14;
+  const c = new OffscreenCanvas(size, size).getContext('2d')!;
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2);
+  c.fill();
+  return c.getImageData(0, 0, size, size);
+}
+
+function blankPng(): string {
+  return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+}

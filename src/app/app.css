@@ -1,0 +1,123 @@
+:root {
+  --fg: #1d1d1f;
+  --muted: #6b6b70;
+  --line: #e3e3e6;
+  --bg-soft: #f6f6f7;
+  --accent: #d63f3f;
+  --blue: #2b5fab;
+  --sidebar: 360px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font: 13px/1.45 system-ui, -apple-system, sans-serif; color: var(--fg); }
+body { display: grid; grid-template-rows: 1fr; }
+button, select, input { font: inherit; color: inherit; }
+
+
+.layout { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 0; }
+#map { position: relative; min-height: 0; background: #dfe3e8; } /* space around the globe */
+aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: #fff; }
+
+/* At the bottom of the sidebar, under the list. */
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--line); background: #fff; }
+.filters select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: #fff; cursor: pointer; }
+.filters select.active { border-color: var(--blue); background: #eef3fb; color: var(--blue); }
+.link { background: none; border: 0; padding: 0; color: var(--blue); cursor: pointer; }
+.link:hover { text-decoration: underline; }
+
+.list-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); }
+.list-head[hidden] { display: none; }
+.list-head select { border: 0; background: none; color: var(--fg); cursor: pointer; }
+.list-tools { display: flex; align-items: center; gap: 10px; }
+#filters-toggle { display: none; }
+/* MapLibre's (i) credits button: light grey rather than black. */
+.maplibregl-ctrl-attrib-button { opacity: 0.35; }
+.maplibregl-ctrl-attrib-button:hover { opacity: 0.7; }
+#content { overflow: auto; flex: 1; }
+
+.cards { list-style: none; margin: 0; padding: 0; }
+.card { display: grid; grid-template-columns: 72px 1fr; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.card:hover, .card:focus { background: var(--bg-soft); outline: none; }
+img.failed { visibility: hidden; }
+.card img, .nothumb { width: 72px; height: 72px; object-fit: contain; background: var(--bg-soft); border-radius: 4px; }
+.meta { min-width: 0; }
+.title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chips { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }
+.chip { font-size: 11px; padding: 1px 6px; border-radius: 3px; background: var(--bg-soft); color: var(--muted); }
+.chip.gsd { background: #eef3fb; color: var(--blue); font-weight: 600; }
+.more { display: block; margin: 12px auto; padding: 6px 14px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
+
+.empty { padding: 24px 20px; color: var(--muted); }
+.empty b { color: var(--fg); }
+
+.details { padding: 12px 14px 24px; }
+.details .back { margin-bottom: 10px; }
+.details h2 { font-size: 16px; margin: 10px 0 2px; }
+/* Fixed height: the space is there before the image loads, so nothing jumps. */
+.details .big { display: block; width: 100%; height: 220px; object-fit: contain; background: var(--bg-soft); border-radius: 4px; }
+.stack { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 4px; background: var(--bg-soft); border-radius: 6px; }
+.stack button { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; font-size: 16px; line-height: 1; }
+@keyframes pulse { from { opacity: 0.2; } to { opacity: 1; } }
+.actions { display: grid; grid-template-columns: 1fr; gap: 6px; margin: 12px 0; }
+dd a, dd .link { color: var(--blue); font: inherit; text-decoration: none; }
+dd a:hover { text-decoration: underline; }
+.actions button, .actions .button { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; text-align: center; text-decoration: none; color: inherit; }
+.actions button:hover, .actions .button:hover { background: var(--bg-soft); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; overflow-wrap: anywhere; }
+code { font-size: 11px; }
+/* Filters act on the list, so they go while one image's details are open. */
+.has-details #filters { display: none; }
+#toast { position: fixed; bottom: 16px; left: 16px; padding: 6px 12px; border-radius: 4px; background: var(--fg); color: #fff; opacity: 0; transition: opacity 0.2s; pointer-events: none; }
+#toast.show { opacity: 1; }
+
+@media (max-width: 720px) {
+  .layout { grid-template-columns: 1fr; grid-template-rows: 55% 45%; }
+  aside { order: 2; border-right: 0; border-top: 1px solid var(--line); }
+  /* With an image selected the panel needs all of the small sidebar: the
+     map above already shows the image, and search and filters return
+     with the list. */
+  .has-details .details img.big,
+  .has-details #search { display: none; }
+  /* Filters fold away behind a button by the sort menu, to save space;
+     they stay out when the list is empty, so they can always be changed. */
+  #filters-toggle { display: inline; }
+  body:not(.show-filters):not(.list-empty) #filters { display: none; }
+  /* The sidebar is the bottom 45%: the dropdown must fit below the box. */
+  .search .search-results { max-height: calc(45vh - 60px); }
+}
+.muted { color: var(--muted); }
+.stack button:disabled { opacity: 0.35; cursor: default; }
+
+/* Search, at the top of the sidebar; results drop down over the list. */
+.search { position: relative; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.search-box { position: relative; }
+.search-box input { width: 100%; padding: 6px 28px 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-soft); outline: none; }
+.search-box input:focus { border-color: var(--blue); background: #fff; }
+.search-box input::-webkit-search-cancel-button { display: none; }
+.search-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; }
+.search-clear[hidden] { display: none; }
+.search-results { position: absolute; left: 8px; right: 8px; top: calc(100% - 4px); z-index: 10; max-height: 70vh; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 12%); }
+.search-results[hidden] { display: none; }
+.search-group { padding: 8px 10px 2px; font-size: 11px; color: var(--muted); }
+.search-row { display: flex; flex-direction: column; padding: 5px 10px; cursor: pointer; }
+.search-row:hover, .search-row.active { background: var(--bg-soft); }
+.search-main { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-empty { padding: 4px 10px 8px; color: var(--muted); font-size: 12px; }
+
+/* Images whose file is empty or unreadable (see items.ts, "broken files"). */
+/* Broken files: quiet, so they recede rather than draw the eye. */
+/* Detected-buildings chip, bottom left of the map (credits are bottom right). */
+.map-chip { position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 5px 10px 5px 8px; border: 0; border-radius: 16px; background: rgba(255, 255, 255, 0.94); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.map-chip[hidden] { display: none; }
+.map-chip:hover { background: #fff; }
+.map-chip .swatch { width: 11px; height: 11px; border-radius: 2px; border: 2px solid #ff1fd2; background: rgba(255, 31, 210, 0.18); box-sizing: border-box; }
+.map-chip .hint { color: var(--muted); }
+.map-chip svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+.map-chip.off { color: var(--muted); }
+.map-chip.off .swatch { border-color: #c9c9c9; background: none; }
+.chip.problem { background: none; color: var(--muted); border: 1px solid var(--line); }
+.card:has(.chip.problem) { opacity: 0.55; }
+.problem-note { margin: 4px 0 10px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }

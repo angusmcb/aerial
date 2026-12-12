@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OAM viewer · TiTiler vs direct COG</title>
+  </head>
+  <body>
+    <header>
+      <a href="./" class="brand">OAM viewer</a> <span class="crumb">TiTiler vs direct COG</span>
+      <select id="preset" aria-label="Preset image"></select>
+      <input id="item-id" placeholder="OAM item id" aria-label="OAM item id" size="26" />
+      <button id="load">Load</button>
+      <label title="Add a cache-busting parameter so the benchmark misses CloudFront, the browser cache and geotiff's block cache"
+        ><input type="checkbox" id="bust" checked /> Bust caches</label
+      >
+      <button id="bench">Benchmark this view</button>
+      <span id="item-info"></span>
+    </header>
+    <main>
+      <section>
+        <div class="label">TiTiler <small>tiles.imagery.hotosm.org</small></div>
+        <div id="map-titiler" class="map"></div>
+        <div id="stats-titiler" class="stats"></div>
+      </section>
+      <section>
+        <div class="label">Direct COG <small>byte ranges from S3, warped in browser</small></div>
+        <div id="map-direct" class="map"></div>
+        <div id="stats-direct" class="stats"></div>
+      </section>
+    </main>
+    <footer>
+      <table>
+        <thead>
+          <tr><th>Path</th><th>Zoom</th><th>View settled</th><th>Requests</th><th>Bytes</th><th>Median request</th><th>Header</th><th>Median tile</th></tr>
+        </thead>
+        <tbody id="runs"></tbody>
+      </table>
+    </footer>
+    <script type="module" src="/src/compare/main.ts"></script>
+  </body>
+</html>
