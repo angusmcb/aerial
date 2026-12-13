@@ -67,7 +67,7 @@ const PHOTON = 'https://photon.komoot.io/api/';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
+export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void {
   root.lang = labels[language] ? language : 'en';
   root.innerHTML = `
     <div class="search-box">
@@ -324,7 +324,7 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
     reset();
     input.focus();
   });
-
+  return reset;
 }
 
 /**

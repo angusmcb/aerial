@@ -38,6 +38,7 @@ type Sort = 'newest' | 'oldest' | 'sharpest' | 'coarsest';
 // Cards load their image only when scrolled into view, so a long list is
 // cheap; the next page is added as the end of the list comes into view.
 const PAGE = 100;
+const SHORT_LIST = 5;
 
 interface State {
   filters: Filters;
@@ -409,7 +410,8 @@ map.on('movestart', event => {
 let nearbyKey = '';
 function discovery() {
   const limit = map.getZoom() < 0.01;
-  const key = JSON.stringify([limit, finding]);
+  const nearby = state.visible.length <= 1;
+  const key = JSON.stringify([limit, finding, nearby]);
   const existing = $('#content').querySelector<HTMLElement>('.discovery');
   if (existing && key === nearbyKey) return existing;
   nearbyKey = key;
@@ -420,11 +422,15 @@ function discovery() {
     return box;
   }
   box.innerHTML = `
-    ${limit ? '<p>Rotate the globe to explore another area.</p>' :
+    ${!nearby ? '' : limit ? '<p>Rotate the globe to explore another area.</p>' :
       `<button class="link nearby" data-action="nearby">
         <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.8"/><path d="M12.5 12.5 18 18M5.5 8h5"/>
-        </svg>Find nearby imagery</button>`}`;
+        </svg>Find nearby imagery</button>`}
+    <button class="link nearby" data-action="globe">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+        <circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="3.6" ry="8"/><path d="M2 10h16"/>
+      </svg>Return to globe</button>`;
   return box;
 }
 
@@ -608,7 +614,7 @@ function renderSidebar(): void {
   else if (html) content.innerHTML = html;
   else if (!content.firstElementChild?.classList.contains('discovery')) content.replaceChildren();
   const old = content.querySelector('.discovery');
-  const next = state.visible.length <= 1 && !listLoading() ? discovery() : null;
+  const next = state.visible.length <= SHORT_LIST && !spinning && !listLoading() ? discovery() : null;
   if (old !== next) {
     old?.remove();
     if (next) content.append(next);
@@ -632,6 +638,9 @@ function toast(msg: string): void {
 async function onAction(action: string): Promise<void> {
   const f = state.selected;
   switch (action) {
+    case 'globe':
+      returnToGlobe();
+      return;
     case 'nearby':
       return findNearby();
     case 'cancel-nearby':
@@ -701,6 +710,10 @@ function applyFilters(): void {
   map.triggerRepaint();
 }
 
+function openCard(f: Footprint) {
+  void select(f, { stack: [], zoom: map.getZoom() < PREVIEW_MIN_ZOOM });
+}
+
 const sidebar = $('#sidebar');
 sidebar.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
@@ -708,12 +721,12 @@ sidebar.addEventListener('click', (e) => {
   if (action) return void onAction(action);
   const id = el.closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
-  if (f) select(f, { stack: [], zoom: false });
+  if (f) openCard(f);
 });
 sidebar.addEventListener('keydown', (e) => {
   const id = (e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
-  if (f && e.key === 'Enter') select(f, { stack: [] });
+  if (f && e.key === 'Enter') openCard(f);
 });
 sidebar.addEventListener('mouseover', (e) => view.setHover((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null));
 sidebar.addEventListener('mouseleave', () => view.setHover(null));
@@ -748,7 +761,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- map events ----------
 // ---------- search ----------
-createSearch($('#search'), {
+const resetSearch = createSearch($('#search'), {
   filters: () => state.filters,
   openImage: (props) => {
     void select(fromTileProps(props), { stack: [], zoom: true });
@@ -858,13 +871,33 @@ view.ready.then(async () => {
   });
 });
 
-// ---------- first-visit globe spin ----------
+function returnToGlobe() {
+  stopFinding();
+  stopSpin();
+  resetSearch();
+  $('#content').scrollTop = 0;
+  const lng = map.getCenter().lng;
+  const zoom = globeZoom();
+  map.stop();
+  map.once('moveend', () => {
+    // Don't start spinning after an interrupted return.
+    if (state.selected || Math.abs(map.getZoom() - zoom) > 0.001 ||
+        Math.abs(map.getCenter().lat - 5) > 0.001) return;
+    refreshFromMap();
+    spin();
+  });
+  map.easeTo({ center: [lng, 5], bearing: 0, pitch: 0, zoom, duration: 1500 });
+}
+
+// ---------- globe spin ----------
 // A fresh visit (no position in the link) shows the globe turning slowly,
 // until the first touch of the map or a selection from the list.
 let spinning = false;
 function spin(): void {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (spinning) return;
   spinning = true;
+  const listeners = new AbortController();
   const DEG_PER_SEC = 4;
   let last = performance.now();
   let lastRefresh = 0;
@@ -890,9 +923,10 @@ function spin(): void {
   const stop = () => {
     if (!spinning) return;
     spinning = false;
+    listeners.abort();
     scheduleRefresh();
   };
-  for (const type of ['mousedown', 'touchstart', 'wheel', 'keydown'] as const) map.getCanvasContainer().addEventListener(type, stop, { once: true, passive: true });
+  for (const type of ['mousedown', 'touchstart', 'wheel', 'keydown'] as const) map.getCanvasContainer().addEventListener(type, stop, { once: true, passive: true, signal: listeners.signal });
   stopSpin = stop;
 }
 let stopSpin: () => void = () => undefined;

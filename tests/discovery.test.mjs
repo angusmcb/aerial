@@ -24,11 +24,11 @@ test('search preserves non-Latin vowel marks and accepts accents and unspaced na
 test('export noise is hidden while original IDs and tile numbers remain available', () => {
   const title = '07Feb22_M2_Parise_Road_Khal_transparent_mosaic_group1_29.tif';
   const f = fromTileProps({ title });
-  assert.equal(displayTitle(f), '07Feb22 M2 Parise Road Khal');
+  assert.equal(displayTitle(f), 'M2 Parise Road Khal');
   assert.equal(f.title, title);
   assert.ok(haystackHas(searchHaystack({ title }), 'group1'));
   assert.equal(displayTitle(fromTileProps({ title: 'Goma_mosaic_12.tif' })), 'Goma mosaic 12');
-  assert.match(displayTitle(fromTileProps({ title: 'Task of 2018-08-09T14:38:43.986Z' })), /^Survey .*UTC$/);
+  assert.equal(displayTitle(fromTileProps({ title: 'Task of 2018-08-09T14:38:43.986Z' })), 'Survey');
 });
 
 test('resolution and file size use the same decimal conventions', () => {
@@ -52,4 +52,25 @@ test('all seven continents resolve across languages independently of the geocode
     afrique: 'Africa', europa: 'Europe', asien: 'Asia', oceanie: 'Oceania',
     'america del norte': 'North America', 'sudamerica': 'South America', antarktis: 'Antarctica',
   })) assert.equal(regions.find(r => r.aliases.has(q))?.name, name);
+});
+
+test('dates disappear from display titles without removing survey IDs and phases', () => {
+  for (const [title, expected] of [
+    ['16 mai FDBT Blé NDVI', 'FDBT Blé NDVI'],
+    ['Haiti EQ Jan 21-26 Aerial Survey', 'Haiti EQ Aerial Survey'],
+    ['Avenida 31 de Março', 'Avenida 31 de Março'],
+    ['24-05-17 Fordham', 'Fordham'], ['Macon October 20, 2023', 'Macon'],
+    ['Dandora Mar-Apr 2026', 'Dandora'], ['Lac 12 février 2020', 'Lac'],
+    ['Santa Bárbara (15-09-2017) 1/2', 'Santa Bárbara 1/2'],
+    ['東京2024年5月1日', '東京'], ['20160313_Stevens_Creek', 'Stevens Creek'],
+    ['TASTA_UTM32_NN54_14112019_transparent_mosaic_group1', 'TASTA UTM32 NN54'],
+    ['Sitio 18MAR2021', 'Sitio'], ['Ridge - 4/27/2025', 'Ridge'],
+    ['Maxar 10200100BCB1A500', 'Maxar 10200100BCB1A500'],
+    ['AOI 9 - 2024-08-09 - 300ft', 'AOI 9 - 300ft'],
+    ['2018-09-02', 'Survey'], ['Mont 2024', 'Mont'],
+  ]) assert.equal(displayTitle(fromTileProps({ title })), expected, title);
+  assert.equal(displayTitle(fromTileProps({ collection: 'vantor-opendata',
+    title: 'Nepal-Flooding-Aug-2026 - [POST] Vantor WV03 Image B0400011009ECD10' })), 'Nepal Flooding (post-event)');
+  assert.equal(displayTitle(fromTileProps({ collection: 'planet-opendata',
+    title: 'Gasa, Bhutan (October 2026) - 20261114_010350_ssc12_u0001' })), 'Gasa, Bhutan');
 });

@@ -1,3 +1,4 @@
+import { withoutDates } from './title';
 // OpenAerialMap data access: footprint properties, TiTiler URLs, STAC items,
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
@@ -190,12 +191,11 @@ export function nativeZoom(gsd: number | null, lat: number): number {
  * "Vantor WV03 · 9 Sep 2026", and the event, "Nepal Flooding Aug 2026, after".
  */
 const VANTOR_TITLE = /^\s*(.*?)\s*-\s*(?:\[(PRE|POST)\]\s*)?Vantor\s+(\S+)\s+Image\s+\S+\s*$/i;
-/** Vantor and Planet images are titled by their event, like the Maxar
- * uploads to OAM ("Kenya Flooding May 2024 (pre-event)"). Vantor titles
- * carry the event, but not always ("- Vantor WV02 Image 1030…" in the DRC),
- * so it comes from the file path (".../events/DRC-Ebola-May-2026/...").
- * Planet titles end in the item ID, which repeats the capture date. */
 export function displayTitle(f: Footprint): string {
+  return withoutDates(sourceTitle(f));
+}
+
+function sourceTitle(f: Footprint): string {
   if (f.collection === 'vantor-opendata') {
     const m = VANTOR_TITLE.exec(f.title);
     if (!m) return f.title;
@@ -204,22 +204,19 @@ export function displayTitle(f: Footprint): string {
     return event ? event + when : `Vantor ${m[3]}`;
   }
   if (f.collection === 'planet-opendata') {
-    let t = f.title
+    const t = f.title
       // " - 20260728_112841_81_251e": a Planet scene ID, which can differ
       // from the item ID ("..._ssc12_u000" vs "..._ssc12_u0001")
       .replace(/\s+-\s+\d{8}_\d{6}\w*$/, '')
       .replace(/\s+—\s+\d{4}-\d\d-\d\d \d\d:\d\d UTC$/, ''); // " — 2026-06-26 12:35 UTC"
-    // "Colombia Earthquake (2026)" -> "Colombia Earthquake 2026"
-    t = t.replace(/\s*\(((?:[A-Z][a-z]+ )?\d{4})\)/, (_, when: string) => (t.includes(',') ? ', ' : ' ') + when);
     const phase = /\/(pre|post)-event\//.exec(f.cogUrl ?? '')?.[1];
     return phase && !/\b(pre|post)-event\b/i.test(t) ? `${t} (${phase}-event)` : t;
   }
   const task = /^Task of (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)$/i.exec(f.title);
   if (task && Number.isFinite(Date.parse(task[1]))) {
-    const when = new Date(task[1]).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
-    return `Survey · ${when} UTC`;
+    return 'Survey';
   }
-  // Keep survey identifiers, tile numbers and acquisition dates. Strip
+  // Keep survey identifiers and tile numbers. Strip
   // known export suffixes only when a useful name remains.
   const title = f.title.replace(/\.(?:tiff?|jpe?g|jp2|png)$/i, '')
     .replace(/[_ -]+(?:transparent[_ -]+)?(?:ortho)?mosaic(?:[_ -]+group[_ -]*\d+(?:[_ -]+\d+)?)?$/i, '')
