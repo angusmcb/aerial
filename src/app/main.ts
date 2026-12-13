@@ -171,7 +171,8 @@ function backToImages(): void {
       // Keep the saved list in place while intermediate tiles arrive.
       returningToList = true;
       map.once('moveend', () => { returningToList = false; });
-      map.flyTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
+      // Interpolate the saved centre directly across the globe projection transition.
+      map.easeTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
     }
     state.zoom = listView.camera.zoom;
     state.visible = listView.visible;
@@ -510,7 +511,7 @@ function showCountry(id: string, name: string): void {
   if (!el || el.querySelector('.country')) return;
   const pill = document.createElement('span');
   pill.className = 'chip country';
-  pill.title = 'Approximate country at the centre of the image';
+  pill.title = 'Approximate country at the image centre, including nearby coastal waters';
   pill.textContent = name;
   el.querySelector('.chips')?.append(pill);
 }

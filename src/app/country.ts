@@ -32,8 +32,7 @@ export function decodeArcs(): Arc[] {
       xmax = Math.max(xmax, x);
       ymax = Math.max(ymax, y);
     }
-    // Local origins preserve the atlas grid exactly. Only five arcs in
-    // Natural Earth 50m span more than 65,535 steps on either axis.
+    // Keep a wide fallback if a future mask spans more than 65,535 steps.
     const wide = xmax - x0 > 65535 || ymax - y0 > 65535;
     const points = wide ? new Uint32Array(length) : new Uint16Array(length);
     for (let i = 0; i < length; i += 2) {

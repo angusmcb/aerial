@@ -1,4 +1,4 @@
-import atlas from 'world-atlas/countries-50m.json' with { type: 'json' };
+import atlas from '../country-masks.json' with { type: 'json' };
 import { countryData } from '../country-data.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -123,8 +123,7 @@ test('packed boundaries preserve islands, enclaves, and high grid coordinates', 
 test('local offsets preserve every atlas coordinate without overflow', () => {
   const arcs = decodeArcs();
   assert.equal(arcs.length, atlas.arcs.length);
-  assert.ok(arcs.some(a => a.points instanceof Uint16Array));
-  assert.ok(arcs.some(a => a.points instanceof Uint32Array));
+  assert.ok(arcs.every(a => a.points instanceof Uint16Array));
   arcs.forEach(({ x0, y0, points }, id) => {
     let x = 0, y = 0;
     assert.equal(points.length, atlas.arcs[id].length * 2);
@@ -135,4 +134,24 @@ test('local offsets preserve every atlas coordinate without overflow', () => {
       assert.equal(y0 + points[i * 2 + 1], y);
     });
   });
+});
+
+test('coastal images and Maldivian islands gain pills while offshore Panama stays blank', () => {
+  assert.equal(countryAtCentre([-6.050301, 52.893029, -6.047463, 52.894582]), 'Ireland');
+  assert.equal(countryAtCentre([-77.347048, 4.803967, -77.341837, 4.808867]), 'Colombia');
+  assert.equal(countryAtCentre([73.044014, 6.560511, 73.058706, 6.582449]), 'Maldives');
+  assert.equal(countryAtCentre([-80.419784, 7.207997, -80.326338, 7.287284]), undefined);
+});
+
+test('overlapping buffers leave the Øresund channel blank and preserve both shores', () => {
+  const at = x => countryAtCentre([x, 56.04, x, 56.04]);
+  assert.equal(at(12.60), 'Denmark');
+  assert.equal(at(12.65), undefined);
+  assert.equal(at(12.71), 'Sweden');
+});
+
+test('bay shortcuts recover coastal strips without assigning the Peru scene to Ecuador', () => {
+  assert.equal(countryAtCentre([-81.200795, 7.630887, -81.041074, 7.736081]), 'Panama');
+  assert.equal(countryAtCentre([99.659797, -0.518658, 99.762139, 0.022681]), 'Indonesia');
+  assert.equal(countryAtCentre([-80.739743, -3.626704, -80.396394, -3.384690]), undefined);
 });
