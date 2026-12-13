@@ -1,9 +1,11 @@
+import atlas from 'world-atlas/countries-50m.json' with { type: 'json' };
+import { countryData } from '../country-data.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
 
 const server = await createServer({
-  configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
+  configFile: false, plugins: [countryData()], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
 });
 after(() => server.close());
 const { displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, fmtBytes, fmtGsd, DEFAULT_FILTERS } =
@@ -11,6 +13,7 @@ const { displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, f
 const { continentIndex } = await server.ssrLoadModule('/src/app/continents.ts');
 const { nearbyZoom } = await server.ssrLoadModule('/src/app/nearby.ts');
 
+const { countryAtCentre, decodeArcs } = await server.ssrLoadModule('/src/app/country.ts');
 const { needsZoomHint } = await server.ssrLoadModule('/src/app/zoom.ts');
 test('search preserves non-Latin vowel marks and accepts accents and unspaced names', () => {
   const title = 'São_Paulo · Straße · 東京都新宿区 · काली';
@@ -97,4 +100,39 @@ test('fitted satellite strips lose emphasis while small or clipped strips retain
   assert.equal(hint(590, 250, 20, 300), true);
   assert.equal(hint(-40, 60, 44, 680), true);
   assert.equal(hint(1250, 60, 44, 680), true);
+});
+
+test('country pills use the centre and omit offshore or ambiguous bounds', () => {
+  assert.equal(countryAtCentre([22.3279, 3.47445, 22.43024, 5.0076]), 'Central African Rep.');
+  assert.equal(countryAtCentre([27.65269, 1.98246, 27.75459, 3.01098]), 'Dem. Rep. Congo');
+  assert.equal(countryAtCentre([-0.15, 51.49, -0.1, 51.53]), 'United Kingdom');
+  assert.equal(countryAtCentre([5.8, 50.8, 7.8, 50.9]), 'Germany');
+  assert.equal(countryAtCentre([-31, 0, -30, 1]), undefined);
+  assert.equal(countryAtCentre([-179, 48, 179, 49]), undefined);
+});
+
+test('packed boundaries preserve islands, enclaves, and high grid coordinates', () => {
+  const at = (x, y) => countryAtCentre([x, y, x, y]);
+  assert.equal(at(174.77, -41.29), 'New Zealand');
+  assert.equal(at(27.48, -29.31), 'Lesotho');
+  assert.equal(at(25.75, -28.74), 'South Africa');
+  assert.equal(at(-21.94, 64.14), 'Iceland');
+  assert.equal(at(30, -85), undefined);
+});
+
+test('local offsets preserve every atlas coordinate without overflow', () => {
+  const arcs = decodeArcs();
+  assert.equal(arcs.length, atlas.arcs.length);
+  assert.ok(arcs.some(a => a.points instanceof Uint16Array));
+  assert.ok(arcs.some(a => a.points instanceof Uint32Array));
+  arcs.forEach(({ x0, y0, points }, id) => {
+    let x = 0, y = 0;
+    assert.equal(points.length, atlas.arcs[id].length * 2);
+    atlas.arcs[id].forEach(([dx, dy], i) => {
+      x += dx;
+      y += dy;
+      assert.equal(x0 + points[i * 2], x);
+      assert.equal(y0 + points[i * 2 + 1], y);
+    });
+  });
 });

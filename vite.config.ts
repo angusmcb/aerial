@@ -1,3 +1,4 @@
+import { countryData } from './country-data.mjs';
 import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
 import { FOOTPRINTS_PMTILES } from './src/app/oam';
@@ -11,7 +12,7 @@ const shared = {
   optimizeDeps: { exclude: ['maplibre-gl', 'geotiff'] },
 };
 
-// Two builds (see package.json): the viewer as one self-contained
+// Two builds (see package.json): the viewer with a deferred country worker and an inlined
 // index.html, then the compare page (a benchmark, not tuned) next to it.
 export default defineConfig(({ mode }) =>
   mode === 'compare'
@@ -21,8 +22,12 @@ export default defineConfig(({ mode }) =>
       }
     : {
         ...shared,
-        plugins: [basemapStyle(), earlyFetches(), inlineIntoHtml()],
+        worker: { plugins: () => [countryData()] },
+        plugins: [countryData(), basemapStyle(), earlyFetches(), inlineIntoHtml()],
         build: {
+          // The entry script moves into index.html. Keep the worker beside
+          // both so its import.meta.url relative path survives inlining.
+          assetsDir: '',
           assetsInlineLimit: Number.MAX_SAFE_INTEGER,
           modulePreload: { polyfill: false }, // one script: nothing to preload
           rollupOptions: { input: { main: resolve(import.meta.dirname, 'index.html') } },
@@ -167,7 +172,7 @@ if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.
 /**
  * Puts the built script and stylesheet into index.html itself, so the page
  * arrives as one response (gzipped by the host) with nothing further to
- * fetch before the app starts. Workers are inlined where they're imported.
+ * fetch before the app starts. The country worker loads separately.
  */
 function inlineIntoHtml(): Plugin {
   return {
@@ -204,7 +209,7 @@ function inlineIntoHtml(): Plugin {
       if (end < 0) throw new Error('inline: no </body>');
       const out = `${page.slice(0, end)}${scripts.join('')}\n  ${page.slice(end)}`;
       if (/(src|href)="\.\/assets\//.test(out)) throw new Error('inline: index.html still references assets/');
-      const left = Object.keys(bundle).filter((k) => k !== 'index.html');
+      const left = Object.keys(bundle).filter((k) => k !== 'index.html' && !/^country\.worker-[\w-]+\.js$/.test(k));
       if (left.length) throw new Error(`inline: not inlined: ${left.join(', ')}`);
       html.source = out;
     },

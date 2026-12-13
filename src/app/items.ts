@@ -268,13 +268,22 @@ export function cachedBbox(f: Footprint): Bbox | undefined {
   return bboxes.get(key(f));
 }
 
+let onBounds: ((f: Footprint) => void) | undefined;
+export function onBbox(callback: (f: Footprint) => void): void {
+  onBounds = callback;
+}
+
 export function rememberBbox(f: Footprint, bbox: Bbox): void {
   bboxes.set(key(f), bbox);
+  onBounds?.(f);
   emitShape(key(f));
 }
 
-async function fetchBboxes(list: Footprint[]): Promise<void> {
-  const missing = list.filter((f) => !bboxes.has(key(f)));
+// Repeated list renders can overlap an entire sequence of batches.
+const pendingBounds = new Set<string>();
+export async function fetchBboxes(list: Footprint[]): Promise<void> {
+  const missing = list.filter((f) => !bboxes.has(key(f)) && !pendingBounds.has(key(f)));
+  for (const f of missing) pendingBounds.add(key(f));
   for (let i = 0; i < missing.length; i += 50) {
     const batch = missing.slice(i, i + 50);
     const ids = batch.map((f) => f.id).join(',');
@@ -282,13 +291,15 @@ async function fetchBboxes(list: Footprint[]): Promise<void> {
     try {
       const r = await fetch(`${STAC_URL}/search?ids=${encodeURIComponent(ids)}&collections=${cols}&limit=${batch.length}&fields=id,bbox,collection`);
       if (!r.ok) continue;
+      const requested = new Map(batch.map(f => [key(f), f]));
       for (const feat of (await r.json()).features ?? []) {
-        const k = `${feat.collection}/${feat.id}`;
-        bboxes.set(k, feat.bbox);
-        emitShape(k); // the mask may have arrived first
+        const f = requested.get(`${feat.collection}/${feat.id}`);
+        if (f && feat.bbox?.length === 4) rememberBbox(f, feat.bbox);
       }
     } catch {
       /* prefetch is best-effort */
+    } finally {
+      for (const f of batch) pendingBounds.delete(key(f));
     }
   }
 }
@@ -516,7 +527,6 @@ export function prefetchFirst(list: Footprint[]): void {
 /** Warm everything a click on these images needs, in the order given. */
 export function prefetch(list: Footprint[]): void {
   const wanted = list.slice(0, MAX_PREFETCH);
-  void fetchBboxes(wanted);
   queue = wanted.filter((f) => !done.has(key(f)) && !running.has(key(f))).map((f) => ({ key: key(f), f }));
   pump();
 }

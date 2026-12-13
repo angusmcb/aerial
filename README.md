@@ -4,6 +4,8 @@ Local UI work for browsing OpenAerialMap imagery, built outside the Hugging Face
 
 ## Browse page (`index.html`, `src/app/`)
 
+Country pills show the approximate country at the centre of each image’s bounding box, using Natural Earth 1:50m boundaries from world-atlas. Cross-border images show just the centre country. Offshore centres and missing bounds have no pill.
+
 - **Data, with no backend:** OAM's public footprint PMTiles (`global-data.pmtiles`); HOT's TiTiler for previews, thumbnails and per-file nodata type (`/info`); STAC for exact bounds (batched) and for restoring a shared link.
 - Footprints and the image list at every zoom; below zoom 9 each footprint also gets a dot so small images stay visible.
 - Filters: source, platform, date (last 30 days, 12 months or 5 years), resolution. Sort: newest, oldest, sharpest, coarsest. The list says how many images the filters hide.
@@ -71,10 +73,10 @@ Pushing to `main` builds the site with GitHub Actions (`.github/workflows/pages.
 
 ## Loading speed
 
-`npm run build` makes the viewer a single `index.html` (about 500 KB gzipped) with everything inlined, so it arrives in one response with nothing further to fetch before the app starts (plugins in `vite.config.ts`):
+`npm run build` builds the viewer’s startup code into `index.html` (about 510 KB gzipped), so it arrives in one response with nothing further to fetch before the app starts (plugins in `vite.config.ts`):
 
-- **Script and styles** are inlined. The script sits at the end of the body, so the styles and markup are parsed first. The build fails if anything is left un-inlined, or if the code contains `<!--`, which can't be safely escaped inside a script.
-- **Workers** are inlined too. MapLibre's worker is bundled as text and started from a blob; the search-index worker uses Vite's `?worker&inline`.
+- **Script and styles** are inlined. The script sits at the end of the body, so the styles and markup are parsed first. The build fails if any unexpected files are left un-inlined, or if the code contains `<!--`, which can't be safely escaped inside a script.
+- **Workers** run separately from the UI. MapLibre's worker is bundled as text and started from a blob; the search-index worker uses Vite's `?worker&inline`. The country worker (about 190 KB gzipped) loads once the first card has coordinates. It stores shared Natural Earth borders as signed variable-length deltas and indexes them by five-degree grid cell. Decoded coordinates use unsigned 16-bit offsets from each arc’s minimum coordinates. Arcs spanning more than 65,535 grid steps use 32-bit offsets to preserve the original grid. Keep its hashed JavaScript file next to `index.html`.
 - **The basemap style** is fetched from OpenFreeMap at build time and inlined, with its vector source pointing straight at the planet tiles. That skips the style request and the TileJSON request that otherwise come before the first basemap tile.
   - It names the planet version current at build time, not `planet/latest`. Tiles are cached for 10 years, so with a fixed URL a returning visitor could see tiles from two versions side by side.
   - OpenFreeMap serves current data for versions it has dropped, so the pinned URL never breaks, but the same mixing could start once it has moved on. The Pages workflow therefore rebuilds weekly (Mondays). GitHub pauses scheduled workflows after 60 days without commits, so after a quiet spell run it by hand from the Actions tab.

@@ -1,3 +1,4 @@
+import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
@@ -211,7 +212,9 @@ function refreshFromMap(): void {
   renderSidebar();
   // Everything in view, list order first: a click anywhere should find its
   // placeholder already cached.
-  items.prefetch(sortFootprints(kept, state.sort));
+  const sorted = sortFootprints(kept, state.sort);
+  if (state.selected) void items.fetchBboxes(sorted.slice(0, PAGE * 2));
+  items.prefetch(sorted);
 }
 
 let refreshTimer = 0;
@@ -487,6 +490,32 @@ function renderList(): string {
 const LIST = '__list__';
 const cardCache = new Map<string, HTMLLIElement>();
 
+// Load boundaries only when the first list card has coordinates. The map
+// can keep drawing while the worker decodes and indexes the atlas.
+let countryWorker: Worker | undefined;
+function updateCountry(f: Footprint): void {
+  const el = cardCache.get(f.id);
+  const bounds = items.cachedBbox(f);
+  if (!el || !bounds || el.dataset.countryRequested) return;
+  if (!countryWorker) {
+    countryWorker = new CountryWorker();
+    countryWorker.onmessage = ({ data }) => showCountry(data.id, data.name);
+  }
+  el.dataset.countryRequested = 'true';
+  countryWorker.postMessage({ id: f.id, bounds });
+}
+
+function showCountry(id: string, name: string): void {
+  const el = cardCache.get(id);
+  if (!el || el.querySelector('.country')) return;
+  const pill = document.createElement('span');
+  pill.className = 'chip country';
+  pill.title = 'Approximate country at the centre of the image';
+  pill.textContent = name;
+  el.querySelector('.chips')?.append(pill);
+}
+items.onBbox(updateCountry);
+
 function cardElement(f: Footprint): HTMLLIElement {
   let el = cardCache.get(f.id);
   if (!el) {
@@ -494,6 +523,7 @@ function cardElement(f: Footprint): HTMLLIElement {
     tpl.innerHTML = card(f).trim();
     el = tpl.content.firstElementChild as HTMLLIElement;
     cardCache.set(f.id, el);
+    updateCountry(f);
     observeCleanImages(el);
   }
   return el;
@@ -518,6 +548,7 @@ function reconcileList(content: HTMLElement): void {
   }
   const list = sortFootprints(state.visible, state.sort);
   const shown = list.slice(0, state.limit);
+  void items.fetchBboxes(list.slice(0, Math.max(state.limit, PAGE * 2)));
   shown.forEach((f, i) => {
     const el = cardElement(f);
     if (ul.children[i] !== el) ul.insertBefore(el, ul.children[i] ?? null);

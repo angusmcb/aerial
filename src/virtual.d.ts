@@ -3,3 +3,13 @@ declare module 'virtual:basemap-style' {
   const style: import('maplibre-gl').StyleSpecification | string;
   export default style;
 }
+
+declare module 'virtual:country-data' {
+  const data: {
+    scale: [number, number];
+    translate: [number, number];
+    countries: [string, number[][]][];
+    arcs: string;
+  };
+  export default data;
+}
