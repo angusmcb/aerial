@@ -134,3 +134,42 @@ code { font-size: 11px; }
 .chip.problem { background: none; color: var(--muted); border: 1px solid var(--line); }
 .card:has(.chip.problem) { opacity: 0.55; }
 .problem-note { margin: 4px 0 10px; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+
+.title, .search-main {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow: hidden;
+}
+.title, .search-main, .details h2, dd, .suggestions button { overflow-wrap: anywhere; }
+.discovery { padding: 16px 12px; }
+.discovery p, .suggestions { color: var(--muted); font-size: 12px; }
+.explore { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+.explore button, .suggestions button {
+  background: white; border: 1px solid var(--line); border-radius: 6px;
+  padding: 9px 12px; cursor: pointer; color: var(--blue);
+}
+.explore button:first-child { background: var(--blue); color: white; }
+.suggestions button { width: 100%; text-align: start; margin-top: 6px; font-size: 13px; }
+.suggestions span { display: block; color: var(--muted); font-size: 12px; }
+.explore button:hover, .suggestions button:hover { border-color: var(--blue); }
+.panel-size { display: none; }
+@media (max-width: 720px) {
+  body { height: 100dvh; }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: 52% 48%; }
+  aside { min-width: 0; padding-bottom: env(safe-area-inset-bottom); }
+  .panel-size { display: flex; flex: none; gap: 4px; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+  .panel-size button { flex: 1; background: none; border: 0; border-radius: 5px; height: 34px; color: var(--muted); }
+  .panel-size [aria-pressed=true] { color: var(--blue); background: #eef3fb; font-weight: 600; }
+  [data-panel=map] .layout { grid-template-rows: 1fr calc(44px + env(safe-area-inset-bottom)); }
+  [data-panel=map] aside > :not(.panel-size) { display: none; }
+  [data-panel=list] .layout { grid-template-rows: 22% 78%; }
+  .search-box input { font-size: 16px; }
+  .search .search-results { max-height: calc(48dvh - 106px); }
+  [data-panel=list] .search .search-results { max-height: calc(78dvh - 106px); }
+  .list-head { flex-wrap: wrap; gap: 4px; }
+  .filters { max-height: 25dvh; overflow-y: auto; padding: 6px 12px; }
+  .discovery { padding-block: 10px; }
+  .details .back { min-height: 32px; }
+}

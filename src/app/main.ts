@@ -1,3 +1,4 @@
+import { nearby } from './nearby';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
 import './app.css';
@@ -185,6 +186,7 @@ let shownId: string | null = null; // the selected image whose tiles are on the 
 async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: boolean } = {}): Promise<void> {
   const token = ++selectSeq;
   stopSpin();
+  if (f && document.body.dataset.panel === 'map') setPanel('split');
   const changed = (state.selected?.id ?? null) !== (f?.id ?? null);
   const urlMode = changed ? 'push' : 'replace';
   if (opts.stack) state.stack = opts.stack;
@@ -358,13 +360,56 @@ function card(f: Footprint): string {
  * 'sourcedata' handler refreshes once they're in. */
 const listLoading = () => !state.visible.length && (!footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
+// Keep the results attached to the view they were requested for. An
+// unrelated tile refresh must not reset focus or repeat a catalogue scan.
+let nearbyKey = '';
+let suggestions: Footprint[] = [];
+function discovery() {
+  const key = JSON.stringify([map.getCenter(), map.getZoom(), state.filters, state.visible[0]?.id, state.hidden]);
+  const existing = $('#content').querySelector<HTMLElement>('.discovery');
+  if (existing && key === nearbyKey) return existing;
+  nearbyKey = key;
+  const box = document.createElement('section');
+  box.className = 'discovery';
+  const hidden = state.hidden;
+  box.innerHTML = `
+    <strong>${state.visible.length ? 'Only one image in view' : hidden ? 'No matching imagery here' : 'No imagery in this view'}</strong>
+    ${hidden ? `<p>${hidden.toLocaleString()} hidden by filters. <button class="link" data-action="all-filters">Remove all filters</button></p>` : ''}
+    <div class="explore"><button data-action="nearby">Find nearby imagery</button>
+    <button data-action="wider">Zoom out</button></div>
+    <div class="suggestions" aria-live="polite"></div>`;
+  return box;
+}
+
+async function findNearby() {
+  const target = $<HTMLElement>('.suggestions');
+  const button = $<HTMLButtonElement>('[data-action="nearby"]');
+  button.disabled = true;
+  target.textContent = 'Finding nearby imagery…';
+  try {
+    const catalogue = await loadCatalogue();
+    if (!target.isConnected) return;
+    const exclude = new Set(state.visible.flatMap(f => [f.id, ...(f.alsoIn ?? []).map(d => d.id)]));
+    const hits = nearby(catalogue, map.getCenter(), state.filters, exclude);
+    suggestions = hits.map(h => fromTileProps(h.props));
+    target.innerHTML = hits.length ? 'Approximate distance from map centre' + hits.map(({ km }, i) => {
+      const f = suggestions[i];
+      const distance = km < 1 ? '&lt; 1' : Math.round(km).toLocaleString();
+      return `<button data-action="suggestion" data-index="${i}"><strong dir="auto">${esc(displayTitle(f))}</strong>
+        <span>${distance} km · ${esc(displaySub(f))}</span></button>`;
+    }).join('') : 'No other indexed images match. Try changing the filters.';
+    button.hidden = true;
+    if (phone.matches && hits.length) setPanel('list');
+  } catch {
+    target.textContent = 'Catalogue unavailable. Try again or zoom out.';
+    button.disabled = false;
+  }
+}
+
 function renderList(): string {
   if (!state.visible.length) {
     if (listLoading()) return '<div class="empty"><p>Loading imagery…</p></div>';
-    const hint = state.hidden
-      ? `<p>${state.hidden} image${state.hidden > 1 ? 's are' : ' is'} hidden by the filters. <button class="link" data-action="clear-filters">Clear filters</button></p>`
-      : '<p>Try zooming out or panning to an area with coverage.</p>';
-    return `<div class="empty"><p><b>No imagery in this view.</b></p>${hint}</div>`;
+    return '';
   }
   return LIST;
 }
@@ -486,6 +531,7 @@ function renderDetails(f: Footprint): string {
       ${row('Tiles', '<button class="link" data-action="copy-tms">Copy TMS URL</button>')}
       ${row('Edit in OSM', '<button class="link" data-action="open-id">iD</button> · <button class="link" data-action="open-josm">JOSM</button>')}
       ${row('Share', '<button class="link" data-action="copy-link">Copy link</button>')}
+      ${displayTitle(f) !== f.title ? row('Original title', esc(f.title)) : ''}
       ${row('Item ID', `<code>${esc(f.id)}</code>`)}
       ${(f.alsoIn ?? alsoInSeen.get(f.id) ?? [])
         .map((d) => row('Also in', `${esc(sourceLabel(d.collection))} · ${fmtBytes(d.fileSize)}${d.cogUrl ? ` · <a href="${esc(d.cogUrl)}" download>Download</a>` : ''}`))
@@ -532,12 +578,19 @@ function renderSidebar(): void {
   // filter hiding everything can be undone), and loading must not, or they
   // flash up for the first second and vanish when the list arrives.
   document.body.classList.toggle('list-empty', !state.visible.length && !listLoading());
-  $('#count').textContent = `${state.visible.length} image${state.visible.length === 1 ? '' : 's'} in view`;
+  $('#count').textContent = `${state.visible.length.toLocaleString()} image${state.visible.length === 1 ? '' : 's'} in view`;
   $<HTMLSelectElement>('#sort').value = state.sort;
   const content = $('#content');
   const html = renderList();
   if (html === LIST) reconcileList(content);
-  else content.innerHTML = html;
+  else if (html) content.innerHTML = html;
+  else if (!content.firstElementChild?.classList.contains('discovery')) content.replaceChildren();
+  const old = content.querySelector('.discovery');
+  const next = state.visible.length <= 1 && !listLoading() ? discovery() : null;
+  if (old !== next) {
+    old?.remove();
+    if (next) content.append(next);
+  }
   observeCleanImages(content);
   if (panelFor !== null) {
     content.scrollTop = listScroll;
@@ -557,6 +610,16 @@ function toast(msg: string): void {
 async function onAction(action: string): Promise<void> {
   const f = state.selected;
   switch (action) {
+    case 'nearby':
+      return findNearby();
+    case 'wider':
+      stopSpin();
+      map.easeTo({ zoom: Math.max(map.getMinZoom(), map.getZoom() - 2) });
+      return;
+    case 'all-filters':
+      state.filters = { ...DEFAULT_FILTERS, resolution: '' };
+      applyFilters();
+      return;
     case 'clear-filters':
       state.filters = { ...DEFAULT_FILTERS };
       applyFilters();
@@ -619,9 +682,34 @@ function applyFilters(): void {
 }
 
 const sidebar = $('#sidebar');
+const phone = matchMedia('(max-width: 720px)');
+function setPanel(size: string) {
+  document.body.dataset.panel = size;
+  for (const button of sidebar.querySelectorAll<HTMLButtonElement>('[data-size]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.size === size));
+  }
+  map.resize();
+}
+for (const button of sidebar.querySelectorAll<HTMLButtonElement>('[data-size]')) {
+  button.onclick = () => setPanel(button.dataset.size!);
+}
+phone.addEventListener('change', () => setPanel('split'));
+$('#search').addEventListener('focusin', e => {
+  if (phone.matches && e.target instanceof HTMLInputElement) setPanel('list');
+});
+
 sidebar.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const action = el.closest<HTMLElement>('[data-action]')?.dataset.action;
+  if (action === 'suggestion') {
+    const suggestion = suggestions[Number(el.closest<HTMLElement>('[data-index]')?.dataset.index)];
+    if (suggestion) {
+      resetSearch();
+      if (phone.matches) setPanel('split');
+      void select(suggestion, { stack: [], zoom: true });
+    }
+    return;
+  }
   if (action) return void onAction(action);
   const id = el.closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
@@ -665,10 +753,14 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- map events ----------
 // ---------- search ----------
-createSearch($('#search'), {
+const resetSearch = createSearch($('#search'), {
   filters: () => state.filters,
-  openImage: (props) => void select(fromTileProps(props), { stack: [], zoom: true }),
+  openImage: (props) => {
+    if (phone.matches) setPanel('split');
+    void select(fromTileProps(props), { stack: [], zoom: true });
+  },
   goTo: ({ bbox, center, zoom }) => {
+    if (phone.matches) setPanel('split');
     stopSpin();
     if (state.selected) void select(null);
     if (bbox) map.fitBounds(bbox, { padding: 40, maxZoom: 16, duration: 900 });

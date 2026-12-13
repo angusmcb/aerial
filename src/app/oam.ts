@@ -214,7 +214,17 @@ export function displayTitle(f: Footprint): string {
     const phase = /\/(pre|post)-event\//.exec(f.cogUrl ?? '')?.[1];
     return phase && !/\b(pre|post)-event\b/i.test(t) ? `${t} (${phase}-event)` : t;
   }
-  return f.title;
+  const task = /^Task of (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)$/i.exec(f.title);
+  if (task && Number.isFinite(Date.parse(task[1]))) {
+    const when = new Date(task[1]).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+    return `Survey · ${when} UTC`;
+  }
+  // Keep survey identifiers, tile numbers and acquisition dates. Strip
+  // known export suffixes only when a useful name remains.
+  const title = f.title.replace(/\.(?:tiff?|jpe?g|jp2|png)$/i, '')
+    .replace(/[_ -]+(?:transparent[_ -]+)?(?:ortho)?mosaic(?:[_ -]+group[_ -]*\d+(?:[_ -]+\d+)?)?$/i, '')
+    .replace(/_+/g, ' ').trim();
+  return title || f.title;
 }
 /** What search matches of a Vantor file path: everything after "/events/",
  * so "ebola" finds DRC images whose titles don't name the event. */
@@ -330,20 +340,20 @@ const isoDaysAgo = (d: number) => new Date(Date.now() - d * 86400000).toISOStrin
  * "Mangomarca". A word starts after any of these characters (or at the
  * start), so "nepal flooding" finds "Nepal-Flooding-Aug-2026".
  */
-const WORD_BREAKS = [' ', '-', '_', '(', ')', '[', ']', '/', '.', ',', ':', ';', '#', '|'];
-const BREAK_RE = new RegExp(`[${WORD_BREAKS.map((c) => `\\${c}`).join('')}]+`, 'g');
-
-/** Search words: lower case, split where words break. */
-export function searchWords(q: string): string[] {
-  return q.toLowerCase().split(BREAK_RE).filter(Boolean);
+// Fold Latin accents without dropping meaningful vowels in other scripts.
+export function fold(s: string): string {
+  return s.normalize('NFKD').toLowerCase().replace(/(\p{Script=Latin})\p{M}+/gu, '$1')
+    .normalize('NFC').replace(/ß/g, 'ss').replace(/ø/g, 'o').replace(/ł/g, 'l').replace(/ς/g, 'σ');
 }
-/** What search matches against: lower case, word breaks made spaces, with a
- * leading space, so a word matches where `' ' + word` occurs. */
+export function searchWords(q: string): string[] {
+  return fold(q).split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+}
 export function searchHaystack(p: Record<string, unknown>): string {
-  return ` ${p.title ?? ''} ${p.provider ?? ''} ${p._id ?? ''} ${eventPathTail(p.uuid)}`.toLowerCase().replace(BREAK_RE, ' ');
+  return ' ' + searchWords(`${p.title ?? ''} ${p.provider ?? ''} ${p._id ?? ''} ${eventPathTail(p.uuid)}`).join(' ');
 }
 export function haystackHas(haystack: string, word: string): boolean {
-  return haystack.includes(` ${word}`);
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(word)
+    ? haystack.includes(word) : haystack.includes(` ${word}`);
 }
 
 /** The same filters as footprintFilter, for footprint properties in JS. */
@@ -377,6 +387,9 @@ export function footprintFilter(f: Filters): FilterSpecification {
 
 // ---------- formatting ----------
 
+const decimal = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const integer = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+
 export function fmtDate(iso: string): string {
   if (!iso) return 'Unknown date';
   const d = new Date(iso);
@@ -385,7 +398,7 @@ export function fmtDate(iso: string): string {
 
 export function fmtGsd(gsd: number | null): string {
   if (gsd == null) return '? m';
-  return gsd < 1 ? `${Math.round(gsd * 100)} cm` : `${gsd.toFixed(1)} m`;
+  return gsd < 1 ? `${integer.format(gsd * 100)} cm` : `${decimal.format(gsd)} m`;
 }
 
 export function fmtArea(m2: number | undefined): string {
@@ -396,9 +409,9 @@ export function fmtArea(m2: number | undefined): string {
 
 export function fmtBytes(n: number | null): string {
   if (n == null) return '–';
-  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(0)} MB`;
-  return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n < 1024 ** 2) return `${integer.format(n / 1024)} KB`;
+  if (n < 1024 ** 3) return `${integer.format(n / 1024 ** 2)} MB`;
+  return `${decimal.format(n / 1024 ** 3)} GB`;
 }
 
 export const platformLabel = (p: string) => ({ uav: 'Drone', aircraft: 'Aircraft', satellite: 'Satellite' })[p] ?? p;

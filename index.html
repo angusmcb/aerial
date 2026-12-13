@@ -1,12 +1,17 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>Aerial</title>
   </head>
   <body>
     <div class="layout">
       <aside id="sidebar">
+        <div class="panel-size" role="group" aria-label="Panel size">
+          <button type="button" data-size="map" aria-pressed="false">Map</button>
+          <button type="button" data-size="split" aria-pressed="true">Split</button>
+          <button type="button" data-size="list" aria-pressed="false">Panel</button>
+        </div>
         <div id="search" class="search"></div>
         <div id="list-head" class="list-head" hidden>
           <span id="count"></span>

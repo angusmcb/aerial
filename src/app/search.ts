@@ -4,7 +4,7 @@
 // filters the map: one box doing both kept a filter alive that the box no
 // longer showed.
 import { loadCatalogue, type Entry } from './catalogue';
-import { displaySub, displayTitle, fromTileProps, haystackHas, matchesFilters, searchWords, type Filters } from './oam';
+import { fold, displaySub, displayTitle, fromTileProps, haystackHas, matchesFilters, searchWords, type Filters } from './oam';
 
 type Bbox = [number, number, number, number];
 
@@ -30,23 +30,46 @@ type Row =
   | { kind: 'place'; place: Place };
 
 const MAX_IMAGES = 6;
-/** Lower case without accents, so "republique" finds "République". */
-const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
-/** Every typed word starts a word of the place name. */
-const nameHas = (name: string, q: string) => {
-  const hay = ` ${fold(name).replace(/[^\p{L}\p{N}]+/gu, ' ')}`;
-  return searchWords(fold(q)).every((w) => haystackHas(hay, w));
+const language = navigator.language.split('-')[0];
+const labels: Record<string, string[]> = {
+  en: ['Search places or images', 'Clear search', 'Places', 'Images', 'Searching…', 'No places found', 'No matching images', 'Search unavailable'],
+  fr: ['Rechercher un lieu ou une image', 'Effacer', 'Lieux', 'Images', 'Recherche…', 'Aucun lieu trouvé', 'Aucune image trouvée', 'Recherche indisponible'],
+  es: ['Buscar lugares o imágenes', 'Borrar', 'Lugares', 'Imágenes', 'Buscando…', 'Sin lugares', 'Sin imágenes', 'Búsqueda no disponible'],
+  de: ['Orte oder Bilder suchen', 'Löschen', 'Orte', 'Bilder', 'Suche…', 'Keine Orte gefunden', 'Keine Bilder gefunden', 'Suche nicht verfügbar'],
+  pt: ['Pesquisar locais ou imagens', 'Limpar', 'Locais', 'Imagens', 'Pesquisando…', 'Nenhum local encontrado', 'Nenhuma imagem encontrada', 'Pesquisa indisponível'],
+  it: ['Cerca luoghi o immagini', 'Cancella', 'Luoghi', 'Immagini', 'Ricerca…', 'Nessun luogo trovato', 'Nessuna immagine trovata', 'Ricerca non disponibile'],
 };
+const [prompt, clearLabel, placesLabel, imagesLabel, loading, noPlaces, noImages, unavailable] = labels[language] ?? labels.en;
+const PHOTON_LANG = ['en','fr','de','it'].includes(language) ? '&lang=' + language : '';
+const nameHas = (name: string, q: string) => searchWords(q).every(w => haystackHas(' ' + searchWords(name).join(' '), w));
+// Index country names in the search UI languages plus the visitor's
+// locale. An exact alias can then be resolved even if Photon returns a
+// different localised name. Leave raw queries intact for city results.
+const countries = new Map<string, string>();
+function countryName(q: string) {
+  const short = COUNTRY_ABBREVIATIONS[q.toUpperCase().replace(/\s+/g, '')];
+  if (short) return short;
+  if (!countries.size) {
+    const regions = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM ZW'.split(' ');
+    const english = new Intl.DisplayNames('en', { type: 'region' });
+    for (const locale of new Set([...Object.keys(labels), navigator.language])) {
+      const names = new Intl.DisplayNames(locale, { type: 'region' });
+      for (const code of regions) countries.set(fold(names.of(code)!), english.of(code)!);
+    }
+  }
+  return countries.get(fold(q));
+}
 const PHOTON = 'https://photon.komoot.io/api/';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
+export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void {
+  root.lang = labels[language] ? language : 'en';
   root.innerHTML = `
     <div class="search-box">
-      <input type="search" id="search-input" placeholder="Search places or images" autocomplete="off" spellcheck="false"
-        role="combobox" aria-expanded="false" aria-controls="search-results" aria-label="Search places or images" />
-      <button class="search-clear" type="button" aria-label="Clear search" hidden>×</button>
+      <input type="search" id="search-input" dir="auto" placeholder="${prompt}" autocomplete="off" spellcheck="false"
+        role="combobox" aria-expanded="false" aria-controls="search-results" aria-label="${prompt}" aria-autocomplete="list" />
+      <button class="search-clear" type="button" aria-label="${clearLabel}" hidden>×</button>
     </div>
     <div id="search-results" class="search-results" role="listbox" hidden></div>`;
   const input = root.querySelector<HTMLInputElement>('input')!;
@@ -57,6 +80,8 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
   let active = -1;
   let images: { rows: Row[]; loading: boolean } = { rows: [], loading: false };
   let places: { rows: Row[]; loading: boolean } = { rows: [], loading: false };
+  let imageError = false;
+  let placeError = false;
   let seq = 0;
   let placeAbort: AbortController | null = null;
   let placeTimer = 0;
@@ -64,6 +89,11 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
   let enterPending = false;
 
   function close(): void {
+    seq++;
+    clearTimeout(placeTimer);
+    placeAbort?.abort();
+    enterPending = false;
+    input.removeAttribute('aria-activedescendant');
     panel.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     active = -1;
@@ -73,70 +103,89 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
     const q = input.value.trim();
     clear.hidden = !input.value;
     if (!q) return close();
-    rows = [...images.rows, ...places.rows];
+    const previous = rows[active];
+    const top = places.rows[0];
+    const placesFirst = !images.rows.length || (top?.kind === 'place' &&
+      (!!countryName(q) || top.place.rank === 0 || fold(top.place.name) === fold(q) || top.place.rank === 2));
+    rows = placesFirst ? [...places.rows, ...images.rows] : [...images.rows, ...places.rows];
+    active = previous ? rows.indexOf(previous) : -1;
     const parts: string[] = [];
     const rowHtml = (r: Row, i: number): string => {
       const cls = `search-row${i === active ? ' active' : ''}`;
       if (r.kind === 'image') {
         const f = fromTileProps(r.entry.props);
         const sub = displaySub(f);
-        return `<div class="${cls}" role="option" data-i="${i}"><span class="search-main">${esc(displayTitle(f))}</span><span class="search-sub">${esc(sub)}</span></div>`;
+        return `<div class="${cls}" role="option" dir="auto" id="suggestion-${i}" aria-selected="${i === active}" data-i="${i}"><span class="search-main">${esc(displayTitle(f))}</span><span class="search-sub">${esc(sub)}</span></div>`;
       }
       const p = r.place;
-      return `<div class="${cls}" role="option" data-i="${i}"><span class="search-main">${esc(p.name)}</span><span class="search-sub">${esc(p.context)}</span></div>`;
+      return `<div class="${cls}" role="option" dir="auto" id="suggestion-${i}" aria-selected="${i === active}" data-i="${i}"><span class="search-main">${esc(p.name)}</span><span class="search-sub">${esc(p.context)}</span></div>`;
     };
     let i = 0;
-    parts.push('<div class="search-group">Images</div>');
-    if (images.rows.length) for (const r of images.rows) parts.push(rowHtml(r, i++));
-    else parts.push(`<div class="search-empty">${images.loading ? 'Loading the catalogue…' : 'No matching images'}</div>`);
-    parts.push('<div class="search-group">Places</div>');
-    if (places.rows.length) for (const r of places.rows) parts.push(rowHtml(r, i++));
-    else parts.push(`<div class="search-empty">${places.loading ? 'Searching…' : q.length < 3 ? 'Type a few more letters' : 'No places found'}</div>`);
+    function group(label: string, results: Row[], hint: string) {
+      parts.push(`<div class="search-group">${label}</div>`);
+      for (const r of results) parts.push(rowHtml(r, i++));
+      if (!results.length) parts.push(`<div class="search-empty">${hint}</div>`);
+    }
+    const showPlaces = () => group(placesLabel, places.rows, places.loading ? loading : placeError ? unavailable : noPlaces);
+    if (placesFirst) showPlaces();
+    group(imagesLabel, images.rows, images.loading ? loading : imageError ? unavailable : noImages);
+    if (!placesFirst) showPlaces();
     panel.innerHTML = parts.join('');
     panel.hidden = false;
+    if (active >= 0) {
+      input.setAttribute('aria-activedescendant', 'suggestion-' + active);
+      panel.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+    } else input.removeAttribute('aria-activedescendant');
     input.setAttribute('aria-expanded', 'true');
   }
 
   async function searchImages(q: string, token: number): Promise<void> {
-    images = { rows: images.rows, loading: true };
-    render();
+    images = { rows: [], loading: true };
     let entries: Entry[];
     try {
       entries = await loadCatalogue();
     } catch {
+      if (token !== seq) return;
+      imageError = true;
       entries = [];
     }
     if (token !== seq) return;
     const words = searchWords(q);
     const f = hooks.filters();
-    const hits = entries.filter((e) => words.every((w) => haystackHas(e.haystack, w)) && matchesFilters(e.props, f));
-    // Whole-word title matches first, then newest.
-    const score = (e: Entry) => {
-      const title = String(e.props.title ?? '').toLowerCase();
-      return words.filter((w) => new RegExp(`(^|[^a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(title)).length;
-    };
-    hits.sort((a, b) => score(b) - score(a) || String(b.props.acquisition_end ?? '').localeCompare(String(a.props.acquisition_end ?? '')));
+    const alias = countryName(q);
+    const alternatives = alias ? searchWords(alias) : [];
+    const matches = (entry: Entry, terms: string[]) =>
+      terms.length > 0 && terms.every(w => haystackHas(entry.haystack, w));
+    const hits = words.length ? entries.filter((e) => (matches(e, words) || matches(e, alternatives)) && matchesFilters(e.props, f)) : [];
+    const scored = hits.map(entry => {
+      const title = searchWords(String(entry.props.title ?? ''));
+      const score = title.join(' ') === words.join(' ') ? Infinity : words.filter(w => title.includes(w)).length;
+      return { entry, score };
+    });
+    scored.sort((a, b) => b.score - a.score || String(b.entry.props.acquisition_end ?? '').localeCompare(String(a.entry.props.acquisition_end ?? '')));
     const out: Row[] = [];
-    for (const e of hits.slice(0, MAX_IMAGES)) out.push({ kind: 'image', entry: e });
+    for (const { entry: e } of scored.slice(0, MAX_IMAGES)) out.push({ kind: 'image', entry: e });
     images = { rows: out, loading: false };
     render();
+    if (enterPending) enter();
   }
 
   function searchPlaces(q: string, token: number): void {
     clearTimeout(placeTimer);
     placeAbort?.abort();
-    const country: string | undefined = COUNTRY_ABBREVIATIONS[q.toUpperCase().replace(/\s+/g, '')];
-    if (q.length < 3 && !country) {
+    const country = countryName(q);
+    if (!searchWords(q).length) {
       places = { rows: [], loading: false };
       return;
     }
-    places = { rows: places.rows, loading: true };
+    places = { rows: [], loading: true };
     // Wait for a pause in typing: Photon is a shared free service.
     placeTimer = window.setTimeout(async () => {
       placeAbort = new AbortController();
-      const signal = placeAbort.signal;
+      const signal = AbortSignal.any([placeAbort.signal, AbortSignal.timeout(8000)]);
       const ask = async (text: string, extra = '', limit = 5): Promise<Place[]> => {
-        const r = await fetch(`${PHOTON}?q=${encodeURIComponent(text)}&limit=${limit}${extra}`, { signal });
+        const r = await fetch(`${PHOTON}?q=${encodeURIComponent(text)}&limit=${limit}${extra}${PHOTON_LANG}`, { signal });
+        if (!r.ok) throw new Error(String(r.status));
         return ((await r.json()).features ?? []).map(toPlace);
       };
       try {
@@ -145,8 +194,8 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
         // Brazil), so ask for a country separately; a country it finds for
         // the text counts only if its name has the typed words.
         const [first, rest] = await Promise.all([
-          ask(country ?? q, '&osm_tag=place:country', 1),
-          q.length >= 3 ? ask(q) : Promise.resolve([]),
+          ask(country ?? q, '&osm_tag=place:country', 1).catch(() => []),
+          ask(q),
         ]);
         if (token !== seq) return;
         if (!country) first.splice(0, first.length, ...first.filter((p) => nameHas(p.name, q)));
@@ -157,9 +206,11 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
           seen.add(k);
           return true;
         });
+        if (!country) merged.sort((a, b) => Number(fold(b.name) === fold(q)) - Number(fold(a.name) === fold(q)));
         places = { rows: merged.slice(0, 5).map((place) => ({ kind: 'place', place })), loading: false };
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        if (token !== seq || (err as Error).name === 'AbortError') return;
+        placeError = true;
         places = { rows: [], loading: false };
       }
       render();
@@ -174,15 +225,12 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
    */
   function enter(): void {
     if (!input.value.trim()) return;
-    if (places.loading) {
+    if (places.loading || (images.loading && !places.rows.length)) {
       enterPending = true;
       return;
     }
     enterPending = false;
-    const q = input.value.trim();
-    const abbreviation = !!COUNTRY_ABBREVIATIONS[q.toUpperCase().replace(/\s+/g, '')];
-    const country = places.rows.find((r) => r.kind === 'place' && r.place.rank === 0 && (abbreviation || nameHas(r.place.name, q)));
-    pick(country ?? rows[0]);
+    pick(rows[0]);
   }
 
   /** Search only finds things: choosing one opens the image or flies to the
@@ -202,7 +250,8 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
     close();
   }
 
-  input.addEventListener('input', () => {
+  function update() {
+    imageError = placeError = false;
     const q = input.value.trim();
     const token = ++seq;
     active = -1;
@@ -218,12 +267,14 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
     void searchImages(q, token);
     searchPlaces(q, token);
     render();
-  });
+  }
+  input.addEventListener('input', update);
   input.addEventListener('focus', () => {
     void loadCatalogue().catch(() => undefined); // start loading early
-    if (input.value.trim() && rows.length) render();
+    if (input.value.trim()) update();
   });
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!rows.length) return;
       e.preventDefault();
@@ -235,6 +286,7 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
       if (active >= 0) return pick(rows[active]);
       enter();
     } else if (e.key === 'Escape') {
+      e.preventDefault();
       close();
       input.blur();
     }
@@ -246,15 +298,16 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
     e.preventDefault();
     pick(rows[Number(row.dataset.i)]);
   });
-  input.addEventListener('blur', () => setTimeout(close, 100));
-  clear.addEventListener('click', () => {
+  input.addEventListener('blur', close);
+  function reset() {
     input.value = '';
-    seq++;
-    images = { rows: [], loading: false };
-    places = { rows: [], loading: false };
-    render();
+    update();
+  }
+  clear.addEventListener('click', () => {
+    reset();
     input.focus();
   });
+  return reset;
 }
 
 /**
