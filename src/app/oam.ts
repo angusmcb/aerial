@@ -404,8 +404,9 @@ export function fmtGsd(gsd: number | null): string {
 
 export function fmtArea(m2: number | undefined): string {
   if (m2 == null) return '';
+  // To the nearest hectare below a square kilometre, else the nearest km².
   if (m2 < 1e6) return `${Math.round(m2 / 1e4).toLocaleString()} ha`.replace(/^0 ha$/, '< 1 ha');
-  return `${(m2 / 1e6).toLocaleString(undefined, { maximumFractionDigits: m2 < 1e7 ? 2 : m2 < 1e8 ? 1 : 0 })} km²`;
+  return `${Math.round(m2 / 1e6).toLocaleString()} km²`;
 }
 
 export function fmtBytes(n: number | null): string {

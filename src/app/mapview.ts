@@ -680,8 +680,8 @@ function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
   return b[0] <= b[2] ? b : undefined;
 }
 
-export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18): void {
-  map.fitBounds(bbox, { padding: 60, maxZoom, duration: 600 });
+export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18, eventData?: object): void {
+  map.fitBounds(bbox, { padding: 60, maxZoom, duration: 1200 }, eventData);
 }
 
 function dotImage(): ImageData {

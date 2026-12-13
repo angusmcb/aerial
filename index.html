@@ -2,28 +2,30 @@
 <html lang="en">
   <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
-    <title>Aerial</title>
+    <title>Angus's Aerial Map and Building Detection</title>
+    <meta name="description" content="An alternative interface for OpenAerialMap's high-resolution drone and satellite imagery, with building outlines detected by my own model." />
   </head>
   <body>
     <div class="layout">
       <aside id="sidebar">
+        <p class="intro">An alternative interface for OpenAerialMap's high-resolution drone and satellite imagery. Includes building outlines detected by my own model. <span class="intro-sign">– Angus</span></p>
         <div id="search" class="search"></div>
         <div id="list-head" class="list-head" hidden>
           <span id="count"></span>
           <span class="list-tools">
           <button id="filters-toggle" class="link" type="button" aria-controls="filters" aria-expanded="false">Filters</button>
-          <select id="sort" aria-label="Sort">
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-            <option value="sharpest">Sharpest first</option>
-            <option value="coarsest">Coarsest first</option>
-          </select>
+          <span id="step" class="step" hidden>
+            <button id="prev-image" type="button" data-action="prev" aria-label="Previous image" title="Previous image ([)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <button id="next-image" type="button" data-action="next" aria-label="Next image" title="Next image (])"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </span>
           </span>
         </div>
         <div id="content"></div>
+        <div id="pinned" class="pinned" hidden></div>
         <div id="filters" class="filters"></div>
       </aside>
       <div id="map">
+        <p class="globe-intro" aria-hidden="true">An alternative interface for OpenAerialMap's high-resolution drone and satellite imagery. Includes building outlines detected by my own model. <span class="intro-sign">– Angus</span></p>
         <button id="buildings-chip" class="map-chip" type="button" hidden></button>
       </div>
     </div>
