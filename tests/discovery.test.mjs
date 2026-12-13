@@ -165,3 +165,42 @@ test('compact provider credits keep the original catalogue metadata', () => {
   assert.equal(displaySub(vantor), 'Unknown date · Vantor WV03');
   assert.equal(displaySub({ ...planet, provider: 'Other PBC' }), 'Unknown date · Other PBC');
 });
+
+test('Maxar credits and IDs give way to place, event and phase', () => {
+  const provider = 'Maxar Open Data Program';
+  for (const [title, expected] of [
+    ['Maxar GeoEye-1 2021-10-01 1050010027682F00 - Madagascar (TS Ana/Batsirai pre-event)',
+      'Madagascar · Tropical Storm Ana/Batsirai (pre-event)'],
+    ['Maxar 104001009D358600 Helene', 'Hurricane Helene'],
+    ['Brazil Floods 2024 - Maxar 105001003AC84300', 'Brazil Floods'],
+    ['Maxar 10300500CFF91800 Morocco pre-event', 'Morocco (pre-event)'],
+    ['SG_Dakar_20Q1_V0_R2C5', 'Dakar · R2C5 (2020Q1, v0)'],
+    ['Sagaing_post2025Earthquake_MaxarODP_50cm', 'Sagaing (after earthquake)'],
+    ['Maxar - 1030010090048000', 'WorldView-2 scene · …90048000'],
+    ['Maxar 2019 Kingston Mosaic', 'Kingston Mosaic'],
+  ]) {
+    const props = { title, provider, sensor: 'WV02' };
+    const f = fromTileProps(props);
+    assert.equal(displayTitle(f), expected);
+    assert.equal(f.title, title);
+    const hay = searchHaystack(props);
+    for (const word of searchWords(title + ' ' + expected)) assert.ok(haystackHas(hay, word), word);
+  }
+  assert.equal(displayTitle(fromTileProps({ provider: 'Maxar', title: '104001008314FC00' })),
+    'Satellite scene · …8314FC00');
+});
+
+test('all sources capitalise only the first letter after title cleanup', () => {
+  for (const [collection, provider, title, expected] of [
+    ['openaerialmap', 'Local', 'école_UAV_mosaic.tif', 'École UAV'],
+    ['openaerialmap', 'Maxar', 'Maxar 10300500CFF91800 morocco pre-event', 'Morocco (pre-event)'],
+    ['planet-opendata', 'Planet Labs', '“river delta”', '“River delta”'],
+    ['vantor-opendata', 'Vantor', 'nepal-Flooding - [POST] Vantor WV03 Image B0400011009ECD10', 'Nepal Flooding (post-event)'],
+    ['openaerialmap', 'Local', '12 — río de la Plata', '12 — Río de la Plata'],
+    ['openaerialmap', 'Local', '東京 UAV', '東京 UAV'],
+  ]) {
+    const f = fromTileProps({ collection, provider, title });
+    assert.equal(displayTitle(f), expected);
+    assert.equal(f.title, title);
+  }
+});

@@ -61,3 +61,37 @@ export function withoutDates(title: string): string {
     .replace(/\s+([,;)])/g, '$1')
     .replace(/\s+/g, ' ').trim() || 'Survey';
 }
+
+// Maxar uploads to OpenAerialMap use several catalogue and export formats.
+// Preserve the full source title for attribution, search and scene matching.
+export function maxarTitle(raw: string, sensor: string): string | undefined {
+  const tile = /^SG_Dakar_(\d\dQ\d)_V(\d+)_(R\d+C\d+)$/i.exec(raw);
+  if (tile) return `Dakar · ${tile[3]} (20${tile[1]}, v${tile[2]})`;
+
+  const quake = /^(.+)_post\d{4}Earthquake_MaxarODP_\d+cm$/i.exec(raw);
+  if (quake) return `${quake[1]} (after earthquake)`;
+
+  const title = raw.replace(/_+/g, ' ');
+  const sceneId = /\b[\da-f]{15,16}\b/i;
+  const scene = sceneId.exec(title);
+  if (!scene && !/^maxar\b/i.test(title)) return;
+  const subject = withoutDates(title
+    .replace(sceneId, ' ')
+    .replace(/\bMaxar\b(?: Open Data| Satellite)?(?: Imagery(?: of)?)?/gi, ' ')
+    .replace(/\b(?:WorldView|GeoEye)-\d\b/gi, ' ')
+    .replace(/^[\s–—-]+|[\s–—-]+$/g, '').replace(/\s+/g, ' '));
+  if (subject && subject !== 'Survey') {
+    return subject
+      .replace(/^([^(]+) \(TS (.+) (pre|post)-event\)$/i, '$1 · Tropical Storm $2 ($3-event)')
+      .replace(/ (pre|post)-event$/i, ' ($1-event)')
+      .replace(/^(Helene|Milton)$/i, 'Hurricane $1')
+      .replace(/^Post Event Imagery of (.+)$/i, '$1 (post-event)')
+      .replace(/^MYA MOCHA$/i, 'Cyclone Mocha · Myanmar');
+  }
+  if (!scene) return;
+  // Never infer a place from a scene ID. Keep a suffix to distinguish scenes.
+  const satellite = sensor.trim()
+    .replace(/^(?:worldview-?|wv)0?(\d)$/i, 'WorldView-$1')
+    .replace(/^(?:geoeye-?|geo?)0?1$/i, 'GeoEye-1');
+  return `${satellite || 'Satellite'} scene · …${scene[0].slice(-8)}`;
+}

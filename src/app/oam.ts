@@ -1,4 +1,4 @@
-import { withoutDates } from './title';
+import { maxarTitle, withoutDates } from './title';
 // OpenAerialMap data access: footprint properties, TiTiler URLs, STAC items,
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
@@ -192,7 +192,10 @@ export function nativeZoom(gsd: number | null, lat: number): number {
  */
 const VANTOR_TITLE = /^\s*(.*?)\s*-\s*(?:\[(PRE|POST)\]\s*)?Vantor\s+(\S+)\s+Image\s+\S+\s*$/i;
 export function displayTitle(f: Footprint): string {
-  return withoutDates(sourceTitle(f));
+  const maxar = f.collection === 'openaerialmap' && /^maxar\b/i.test(f.provider.trim())
+    ? maxarTitle(f.title.trim(), f.sensor) : undefined;
+  const title = maxar ?? withoutDates(sourceTitle(f));
+  return title.replace(/\p{L}/u, letter => letter.toUpperCase());
 }
 
 function sourceTitle(f: Footprint): string {
@@ -346,7 +349,8 @@ export function searchWords(q: string): string[] {
   return fold(q).split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
 }
 export function searchHaystack(p: Record<string, unknown>): string {
-  return ' ' + searchWords(`${p.title ?? ''} ${p.provider ?? ''} ${p._id ?? ''} ${eventPathTail(p.uuid)}`).join(' ');
+  const label = /^maxar\b/i.test(String(p.provider ?? '').trim()) ? displayTitle(fromTileProps(p)) : '';
+  return ' ' + searchWords(`${label} ${p.title ?? ''} ${p.provider ?? ''} ${p._id ?? ''} ${eventPathTail(p.uuid)}`).join(' ');
 }
 export function haystackHas(haystack: string, word: string): boolean {
   return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u.test(word)
