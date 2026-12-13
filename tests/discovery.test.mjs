@@ -11,6 +11,7 @@ const { displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, f
 const { continentIndex } = await server.ssrLoadModule('/src/app/continents.ts');
 const { nearbyZoom } = await server.ssrLoadModule('/src/app/nearby.ts');
 
+const { needsZoomHint } = await server.ssrLoadModule('/src/app/zoom.ts');
 test('search preserves non-Latin vowel marks and accepts accents and unspaced names', () => {
   const title = 'São_Paulo · Straße · 東京都新宿区 · काली';
   const hay = searchHaystack({ title });
@@ -73,4 +74,16 @@ test('dates disappear from display titles without removing survey IDs and phases
     title: 'Nepal-Flooding-Aug-2026 - [POST] Vantor WV03 Image B0400011009ECD10' })), 'Nepal Flooding (post-event)');
   assert.equal(displayTitle(fromTileProps({ collection: 'planet-opendata',
     title: 'Gasa, Bhutan (October 2026) - 20261114_010350_ssc12_u0001' })), 'Gasa, Bhutan');
+});
+
+test('zoom emphasis follows visible image bounds as the map moves', () => {
+  const hint = (x, y, size) => needsZoomHint([
+    { x, y }, { x: x + size, y }, { x, y: y + size }, { x: x + size, y: y + size },
+  ], 1000, 800);
+  assert.equal(hint(100, 100, 500), false);
+  assert.equal(hint(100, 100, 200), false); // exactly 5%
+  assert.equal(hint(100, 100, 199), true);
+  assert.equal(hint(980, 100, 500), true);
+  assert.equal(hint(-600, -600, 500), true);
+  assert.equal(hint(-500, -500, 2000), false);
 });

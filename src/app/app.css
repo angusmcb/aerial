@@ -71,11 +71,10 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .stack { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; padding: 4px; background: var(--bg-soft); border-radius: 6px; }
 .stack button { width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; font-size: 16px; line-height: 1; }
 @keyframes pulse { from { opacity: 0.2; } to { opacity: 1; } }
-.actions { display: grid; grid-template-columns: 1fr; gap: 6px; margin: 12px 0; }
+.zoom-image { display: block; min-height: 32px; margin: 2px 0 6px; font-size: 13px; }
+.zoom-image.emphasized { padding: 0 10px; border-radius: 5px; background: var(--blue); color: white; }
 dd a, dd .link { color: var(--blue); font: inherit; text-decoration: none; }
 dd a:hover { text-decoration: underline; }
-.actions button, .actions .button { padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; text-align: center; text-decoration: none; color: inherit; }
-.actions button:hover, .actions .button:hover { background: var(--bg-soft); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
@@ -159,7 +158,6 @@ code { font-size: 11px; }
     background: white; text-align: left; margin: 0;
   }
   .details h2 { margin-top: 0; }
-  .details .actions { margin: 8px 0 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .layout { transition: none; }

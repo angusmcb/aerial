@@ -3,6 +3,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
 import './app.css';
 import type { MapGeoJSONFeature } from 'maplibre-gl';
+import { needsZoomHint } from './zoom';
 import { createMapView, fitTo } from './mapview';
 import {
   DEFAULT_FILTERS,
@@ -544,7 +545,7 @@ function renderDetails(f: Footprint): string {
     ${thumb}
     <h2 title="${esc(f.title)}">${esc(displayTitle(f))}</h2>
     ${items.problemOf(f) ? `<p class="problem-note">${PROBLEM_TEXT[items.problemOf(f)!].note}</p>` : ''}
-    <div class="actions"><button data-action="zoom">Zoom to image</button></div>
+    <button class="link zoom-image" data-action="zoom">Zoom to image</button>
     <dl>
       ${row('Captured', fmtDate(f.date))}
       ${later('Uploaded', f.uploaded ? fmtDate(f.uploaded) : '')}
@@ -575,6 +576,17 @@ let lastDetails = '';
 // going back returns to the same place in the list.
 let panelFor: string | null = null;
 let listScroll = 0;
+
+function updateZoomHint(): void {
+  if (!state.selectedBbox) return;
+  const button = document.querySelector('.zoom-image');
+  if (!button) return;
+  const [w, s, e, n] = state.selectedBbox;
+  const corners = [map.project([w, s]), map.project([w, n]), map.project([e, s]), map.project([e, n])];
+  const { clientWidth, clientHeight } = map.getContainer();
+  button.classList.toggle('emphasized', needsZoomHint(corners, clientWidth, clientHeight));
+}
+
 function renderSidebar(): void {
   const head = $('#list-head');
   document.body.classList.toggle('has-details', !!state.selected);
@@ -590,6 +602,7 @@ function renderSidebar(): void {
     // changed), so it doesn't blank and reload.
     const oldImg = content.querySelector<HTMLImageElement>('img.big');
     content.innerHTML = html;
+    updateZoomHint();
     const newImg = content.querySelector<HTMLImageElement>('img.big');
     if (oldImg && newImg && oldImg.dataset.cleanSrc === newImg.dataset.cleanSrc && oldImg.src) newImg.replaceWith(oldImg);
     observeCleanImages(content);
@@ -804,6 +817,8 @@ view.ready.then(async () => {
     }
     lastZoom = z;
   });
+  map.on('moveend', updateZoomHint);
+  map.on('resize', updateZoomHint);
   map.on('zoomend', renderBuildingsChip); // the "zoom in" hint
   map.on('moveend', () => {
     wideningFromEmpty = false;
