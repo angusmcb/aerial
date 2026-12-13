@@ -496,6 +496,11 @@ function renderDetails(f: Footprint): string {
 }
 
 let lastDetails = '';
+// Whose details the sidebar shows (null: the list), and how far the list
+// was scrolled when it was left: an image's details open at their top, and
+// going back returns to the same place in the list.
+let panelFor: string | null = null;
+let listScroll = 0;
 function renderSidebar(): void {
   const head = $('#list-head');
   // On a phone the details panel takes the whole sidebar (see app.css).
@@ -507,6 +512,7 @@ function renderSidebar(): void {
     // Panning re-runs this constantly; leave the panel alone unless it changed.
     if (html === lastDetails && content.querySelector('.details')) return;
     lastDetails = html;
+    if (panelFor === null) listScroll = content.scrollTop; // before the details replace the list
     // Keep the same preview <img> across a re-render (e.g. the stack counter
     // changed), so it doesn't blank and reload.
     const oldImg = content.querySelector<HTMLImageElement>('img.big');
@@ -514,6 +520,10 @@ function renderSidebar(): void {
     const newImg = content.querySelector<HTMLImageElement>('img.big');
     if (oldImg && newImg && oldImg.dataset.cleanSrc === newImg.dataset.cleanSrc && oldImg.src) newImg.replaceWith(oldImg);
     observeCleanImages(content);
+    if (panelFor !== state.selected.id) {
+      content.scrollTop = 0;
+      panelFor = state.selected.id;
+    }
     return;
   }
   lastDetails = '';
@@ -529,6 +539,10 @@ function renderSidebar(): void {
   if (html === LIST) reconcileList(content);
   else content.innerHTML = html;
   observeCleanImages(content);
+  if (panelFor !== null) {
+    content.scrollTop = listScroll;
+    panelFor = null;
+  }
 }
 
 function toast(msg: string): void {

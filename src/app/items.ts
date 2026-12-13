@@ -75,6 +75,7 @@ function infoRequest(f: Footprint): Promise<NodataType | null> {
         const bands = !info ? null : ownBidx.length && info.count > 3 ? ownBidx.map((i) => `b${i}`).join(';') : bandExpression(info);
         if (bands) setBands(f, bands);
         if (info?.dtype && !own?.has('rescale') && (info.dtype !== 'uint8' || bands) && (!own || bands)) await fetchRescale(f, info.dtype, bands);
+        else if (bands) for (const cb of renderListeners) cb(f); // (fetchRescale tells them otherwise)
         if (info?.count === 1 && info.colorinterp?.[0] === 'palette' && f.cogUrl && !f.renderParams) await usePalette(f, f.cogUrl);
         resolvedTypes.set(key(f), t);
         return t;

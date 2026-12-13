@@ -14,7 +14,8 @@ button, select, input { font: inherit; color: inherit; }
 
 
 .layout { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 0; }
-#map { position: relative; min-height: 0; background: #dfe3e8; } /* space around the globe */
+/* Space around the globe: night blue, a shade lighter behind the globe. */
+#map { position: relative; min-height: 0; background: #1d2d41 radial-gradient(ellipse at 50% 45%, #253a54 0%, #1d2d41 50%, #172436 100%); }
 aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: #fff; }
 
 /* At the bottom of the sidebar, under the list. */

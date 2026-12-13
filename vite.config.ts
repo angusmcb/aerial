@@ -45,10 +45,40 @@ const OFM = 'https://tiles.openfreemap.org';
  */
 let basemap: Promise<StyleJson | null> | undefined;
 interface StyleJson {
-  sprite: string;
-  glyphs: string;
+  sprite?: string;
+  glyphs?: string;
   sources: Record<string, unknown>;
-  layers: { id: string; source?: string }[];
+  layers: { id: string; source?: string; layout?: Record<string, unknown> }[];
+}
+
+/**
+ * Nothing from OpenFreeMap but tiles: no sprite (about 100 KB at 2x) and
+ * no glyph files (one per font and 256 characters, fetched before any label
+ * can draw). Labels are drawn by MapLibre from the system's sans-serif font:
+ * without a glyphs URL it renders every character locally, reading the
+ * weight and slant from the first font name ("Noto Sans Bold", "... Italic");
+ * "system-ui" is the font it then asks the browser for. Measured on the
+ * world view: 14 glyph files (570 KB, the non-Latin ranges found only once
+ * tiles arrive) against about 25 ms drawing its 300 characters locally;
+ * MapLibre draws the complex scripts (Arabic, Devanagari…) locally anyway.
+ * The icons go: the place dots beside city, town and village names, the
+ * airport symbol (its name stays), and the road-number shields (from z11).
+ */
+function withoutDownloads(style: StyleJson): StyleJson {
+  delete style.sprite;
+  delete style.glyphs;
+  style.layers = style.layers.filter((l) => {
+    const icon = l.layout?.['icon-image'];
+    if (icon === undefined) return true;
+    if (!l.layout?.['text-field'] || /shield/.test(l.id)) return false; // icon is the point (shields' text sits on them)
+    for (const k of Object.keys(l.layout)) if (k.startsWith('icon-')) delete l.layout[k];
+    return true;
+  });
+  for (const l of style.layers) {
+    const font = l.layout?.['text-font'];
+    if (Array.isArray(font) && font.every((f) => typeof f === 'string') && !font.includes('system-ui')) l.layout!['text-font'] = [...font, 'system-ui'];
+  }
+  return style;
 }
 function loadBasemap(warn: (m: string) => void): Promise<StyleJson | null> {
   basemap ??= (async () => {
@@ -70,7 +100,7 @@ function loadBasemap(warn: (m: string) => void): Promise<StyleJson | null> {
       },
     };
     for (const l of style.layers) if (l.source && !style.sources[l.source]) throw new Error(`basemap layer ${l.id} uses ${l.source}`);
-    return style as StyleJson;
+    return withoutDownloads(style as StyleJson);
   })().catch((err) => {
     warn(`basemap style not inlined (${err}); the page will fetch it`);
     return null;
@@ -105,29 +135,17 @@ function basemapStyle(): Plugin {
  *   window.footprintHead). The same 16 KiB range PMTiles reads first, and
  *   like PMTiles, uncached in Chromium on Windows (its cached range
  *   responses are unreliable there).
- * - fetch the basemap's sprite and first glyphs, which labels wait for.
  * - open connections to the tile hosts; to TiTiler and the STAC API only
  *   when the link opens an image (otherwise they're first used later).
  */
 function earlyFetches(): Plugin {
   return {
     name: 'early-fetches',
-    async transformIndexHtml() {
-      const style = await loadBasemap(console.warn);
-      const preload: string[] = [];
-      let sprite = '';
-      if (style) {
-        sprite = style.sprite;
-        for (const font of ['Noto Sans Regular', 'Noto Sans Italic'])
-          preload.push(style.glyphs.replace('{fontstack}', encodeURIComponent(font)).replace('{range}', '0-255'));
-      }
+    transformIndexHtml() {
       const js = `(function(){
 var u=navigator.userAgent,noStore=/Windows/.test(u)&&/Chrome|Chromium|Edg|OPR|Brave/.test(u);
 window.footprintHead=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes=0-16383"},cache:noStore?"no-store":"default"}).catch(function(){});
 function link(rel,href,as){var l=document.createElement("link");l.rel=rel;l.href=href;l.crossOrigin="anonymous";if(as)l.as=as;document.head.appendChild(l)}
-var hrefs=${JSON.stringify(preload)},s=${JSON.stringify(sprite)};
-if(s){var r=devicePixelRatio>1?"@2x":"";hrefs.push(s+r+".json",s+r+".png")}
-hrefs.forEach(function(h){link("preload",h,"fetch")});
 link("preconnect","${OFM}");
 if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.org");link("preconnect","https://api.imagery.hotosm.org")}
 })()`;

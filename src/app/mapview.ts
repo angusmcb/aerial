@@ -88,6 +88,10 @@ export interface MapView {
   setBuildings(pmtiles: string | null, visible: boolean): void;
 }
 
+// The regular weight, drawn from the system font when the build inlined the
+// style (which then has no glyphs URL: see withoutDownloads in vite.config.ts).
+const REGULAR_FONT = typeof basemapStyle === 'string' || basemapStyle.glyphs ? ['Noto Sans Regular'] : ['Noto Sans Regular', 'system-ui'];
+
 export function createMapView(container: string, start: { center: [number, number]; zoom: number }): MapView {
   const map = new MlMap({ container, style: basemapStyle, ...start, attributionControl: false });
   // Credits sit behind the (i) button until clicked. The basemap's own
@@ -131,6 +135,17 @@ export function createMapView(container: string, start: { center: [number, numbe
   map.on('zoom', alignLabels);
   map.once('style.load', () => {
     map.setProjection({ type: 'globe' });
+    // A faint glow round the globe's edge, gone by the time it flattens.
+    map.setSky({ 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.45, 5, 0.45, 7, 0] });
+    // Until the first tiles have drawn, the globe is only the background
+    // layer, which in Positron is the land colour: a white disc. Show it as
+    // sea instead, and switch back once the map is first complete.
+    const water = map.getLayer('water') && map.getPaintProperty('water', 'fill-color');
+    const land = map.getLayer('background') && map.getPaintProperty('background', 'background-color');
+    if (water && land) {
+      map.setPaintProperty('background', 'background-color', water as string); // a plain colour in Positron
+      map.once('load', () => map.setPaintProperty('background', 'background-color', land));
+    }
     // Draw basemap labels and icons on the surface rather than upright in
     // the screen: on the globe they curve and foreshorten with the Earth
     // towards its edge instead of floating over it. Flat and unpitched (all
@@ -148,7 +163,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       }
       if (SOFT_LABELS.test(l.id)) {
         map.setPaintProperty(l.id, 'text-color', SOFT_LABEL_COLOR);
-        map.setLayoutProperty(l.id, 'text-font', ['Noto Sans Regular']);
+        map.setLayoutProperty(l.id, 'text-font', REGULAR_FONT);
       }
     }
     alignLabels();
