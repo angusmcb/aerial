@@ -306,6 +306,7 @@ items.onProblem((f) => {
 const PROBLEM_TEXT: Record<items.Problem, { chip: string; note: string }> = {
   empty: { chip: 'No data', note: 'This image has no visible pixels: the file appears to be empty.' },
   unreadable: { chip: 'Unreadable', note: 'This image can’t be displayed: the file appears to be damaged and the tile server can’t read it.' },
+  unreachable: { chip: 'Unavailable', note: 'This image can’t be displayed: the server holding the file refuses to share it with the tile server.' },
 };
 function problemChip(f: Footprint): string {
   const p = items.problemOf(f);

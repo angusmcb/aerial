@@ -88,10 +88,20 @@ export async function fetchStac(collection: string, id: string, signal?: AbortSi
 
 // Contrast stretch for files that aren't 8-bit (some DigitalGlobe uploads
 // are 16-bit, values up to 4095): TiTiler renders them almost black without
-// one. Filled in by items.ts from TiTiler's band statistics.
-const rescales = new Map<string, string>();
-export function setRescale(f: Footprint, rescale: string): void {
+// one. One min,max per band, filled in by items.ts from TiTiler's band
+// statistics.
+const rescales = new Map<string, string[]>();
+export function setRescale(f: Footprint, rescale: string[]): void {
   rescales.set(`${f.collection}/${f.id}`, rescale);
+}
+
+// Which bands to draw, for files with more than red, green, blue (and
+// alpha): satellite and survey images often add near-infrared, which TiTiler
+// would pack into a 4-channel JPEG (read by browsers as CMYK) or fail to
+// encode as WebP/PNG. A TiTiler expression such as "b1;b2;b3" (items.ts).
+const bandExpressions = new Map<string, string>();
+export function setBands(f: Footprint, expression: string): void {
+  bandExpressions.set(`${f.collection}/${f.id}`, expression);
 }
 
 /**
@@ -115,12 +125,23 @@ export function setPaletteImage(f: Footprint): void {
 }
 const lossless = (f: Footprint) => paletteImages.has(`${f.collection}/${f.id}`);
 
-/** Render parameters: the item's own if it has them, else optional nodata=0 (see items.ts). */
+/** Render parameters: the item's own if it has them, else band choice, optional nodata=0 and stretch (see items.ts). */
 function renderQuery(f: Footprint, nodata: boolean): string {
-  if (f.renderParams) return `&${f.renderParams}`;
-  const rescale = rescales.get(`${f.collection}/${f.id}`);
+  const k = `${f.collection}/${f.id}`;
+  const bands = bandExpressions.get(k);
+  if (f.renderParams) {
+    if (!bands) return `&${f.renderParams}`;
+    const own = new URLSearchParams(f.renderParams);
+    own.delete('bidx'); // replaced by the expression
+    const stretch = own.has('rescale') ? [] : (rescales.get(k) ?? []);
+    return `&expression=${encodeURIComponent(bands)}&${own}` + stretch.map((r) => `&rescale=${r}`).join('');
+  }
   const v = nodataValueOf(f);
-  return (nodata && v !== null ? `&nodata=${v}` : '') + (rescale ? `&rescale=${rescale}` : '');
+  return (
+    (bands ? `&expression=${encodeURIComponent(bands)}` : '') +
+    (nodata && v !== null ? `&nodata=${v}` : '') +
+    (rescales.get(k) ?? []).map((r) => `&rescale=${r}`).join('')
+  );
 }
 
 /**

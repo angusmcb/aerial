@@ -5,7 +5,7 @@
 //  - the 512 px map placeholder, warmed into the browser cache
 import { STAC_URL, TITILER_URL } from '../stac';
 import { cleanBlob, provideClean, registerPalette } from './edges';
-import { isPaletteImage, nodataValueOf, previewUrl, setNodataValue, setPaletteImage, setRescale, type Footprint } from './oam';
+import { isPaletteImage, nodataValueOf, previewUrl, setBands, setNodataValue, setPaletteImage, setRescale, type Footprint } from './oam';
 import { fetchPalette } from './palette';
 
 type Bbox = [number, number, number, number];
@@ -56,14 +56,25 @@ function infoRequest(f: Footprint): Promise<NodataType | null> {
   if (!p) {
     const url = `${TITILER_URL}/collections/${f.collection}/items/${f.id}/info?assets=${f.assetName}`;
     p = fetch(url)
-      .then((r) => {
-        if (r.status === 500) flag(f, 'unreadable'); // see "broken files"
+      .then(async (r) => {
+        if (r.status === 500) await flagIfUnreadable(f, r); // see "broken files"
         return r.ok ? r.json() : null;
       })
       .then(async (j) => {
         const info = j?.[f.assetName];
-        const t = (info?.nodata_type as NodataType) ?? null;
-        if (info?.dtype && info.dtype !== 'uint8' && !f.renderParams) await fetchRescale(f);
+        let t = (info?.nodata_type as NodataType) ?? null;
+        // An alpha band that isn't 8-bit masks every pixel in TiTiler: float
+        // (multispectral exports: "Bad Wurzach", "montville v2") and uint16
+        // ("Chongwe"). nodata=0 instead.
+        if (t === 'Alpha' && info.dtype !== 'uint8') t = 'Nodata';
+        // The item's own render settings (STAC "renders") win, but their
+        // bidx is ignored by this TiTiler's STAC endpoints: turn it into an
+        // expression where it matters (oam.ts drops the bidx).
+        const own = f.renderParams ? new URLSearchParams(f.renderParams) : null;
+        const ownBidx = own?.getAll('bidx') ?? [];
+        const bands = !info ? null : ownBidx.length && info.count > 3 ? ownBidx.map((i) => `b${i}`).join(';') : bandExpression(info);
+        if (bands) setBands(f, bands);
+        if (info?.dtype && !own?.has('rescale') && (info.dtype !== 'uint8' || bands) && (!own || bands)) await fetchRescale(f, info.dtype, bands);
         if (info?.count === 1 && info.colorinterp?.[0] === 'palette' && f.cogUrl && !f.renderParams) await usePalette(f, f.cogUrl);
         resolvedTypes.set(key(f), t);
         return t;
@@ -75,31 +86,79 @@ function infoRequest(f: Footprint): Promise<NodataType | null> {
   return p;
 }
 
+interface Info {
+  dtype: string;
+  count: number;
+  colorinterp?: string[];
+  band_descriptions?: [string, string][];
+}
+
+/**
+ * The bands to draw when a file has more than red, green, blue and alpha,
+ * as a TiTiler expression; null when TiTiler's default is right. Without
+ * it, a 4th band that isn't alpha (near-infrared: SkyFi "Training data Goa",
+ * the Denver Regional Aerial Photography set) goes into JPEG tiles as CMYK
+ * and makes WebP/PNG previews fail ("Could not encode array of shape (4,…)").
+ * Bands are named by colour interpretation, else description ("Red",
+ * "NIR"), else assumed to start red, green, blue. No blue but near-infrared
+ * (MicaSense-style Red/Green/NIR/RedEdge): standard false colour, NIR-red-green.
+ */
+function bandExpression(info: Info): string | null {
+  const n = info.count;
+  if (!(n > 3)) return null;
+  const names = Array.from({ length: n }, (_, i) => {
+    const ci = info.colorinterp?.[i];
+    if (ci && ci !== 'gray' && ci !== 'undefined') return ci;
+    const d = (info.band_descriptions?.[i]?.[1] ?? '').toLowerCase();
+    return d === 'near-infrared' || d === 'near infrared' ? 'nir' : d;
+  });
+  if (n === 4 && names[3] === 'alpha') return null;
+  const at = (c: string) => names.indexOf(c) + 1;
+  const [r, g, b, nir] = [at('red'), at('green'), at('blue'), at('nir')];
+  const pick = r && g && b ? [r, g, b] : r && g && nir ? [nir, r, g] : [1, 2, 3];
+  return pick.map((i) => `b${i}`).join(';');
+}
+
 /**
  * A stretch for a file that isn't 8-bit, from band statistics of a small
- * overview: 2nd percentile to 98th, shared by all bands to keep the colours.
- * Where the 98th is the sensor maximum (clouds and glare saturate 5-10% of
- * some DigitalGlobe scenes), see below.
+ * overview: each band's 2nd percentile to its 98th. Per band, not shared:
+ * raw satellite values carry haze that lifts blue far above red (Goa: blue's
+ * 2nd percentile 893, red's 452), which a shared range turns into a blue
+ * cast. Where the 98th is the sensor maximum (clouds and glare saturate
+ * 5-10% of some DigitalGlobe scenes), see below. An 8-bit file drawn through
+ * an expression needs 0,255 spelled out: TiTiler otherwise stretches the
+ * expression's float result to grey.
  */
-async function fetchRescale(f: Footprint): Promise<void> {
+async function fetchRescale(f: Footprint, dtype: string, bands: string | null): Promise<void> {
+  const publish = (r: string[]) => {
+    setRescale(f, r);
+    for (const cb of renderListeners) cb(f);
+  };
+  if (dtype === 'uint8') return publish(['0,255']);
   try {
-    const r = await fetch(`${TITILER_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
+    const expr = bands ? `&expression=${encodeURIComponent(bands)}` : '';
+    const r = await fetch(`${TITILER_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}${expr}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
     if (!r.ok) return;
-    const bands = (Object.values(await r.json()) as Array<Record<string, number>>).slice(0, 3); // RGB; a 4th is often alpha
-    if (!bands.length) return;
-    const lo = Math.min(...bands.map((b) => b.percentile_2));
-    // When the top is saturated, even the 90th percentile can land on cloud
-    // edges (937 on a scene whose ground is 30-100), leaving the ground black;
-    // cap at 4x the median so the ground sits mid-grey and clouds go white.
-    const hi = Math.max(...bands.map((b) => (b.percentile_98 >= b.max ? Math.min(b.percentile_90, 4 * b.percentile_50) : b.percentile_98)));
-    if (hi > lo) {
-      setRescale(f, `${Math.round(lo)},${Math.round(hi)}`);
-      for (const cb of renderListeners) cb(f);
+    const stats = (Object.values(await r.json()) as Array<Record<string, number | null>>).slice(0, 3); // RGB; a 4th is often alpha
+    const ranges: string[] = [];
+    for (const s of stats) {
+      const [p2, p50, p90, p98, max] = [s.percentile_2, s.percentile_50, s.percentile_90, s.percentile_98, s.max];
+      if (p2 == null || p50 == null || p90 == null || p98 == null || max == null) return;
+      // When the top is saturated, even the 90th percentile can land on cloud
+      // edges (937 on a scene whose ground is 30-100), leaving the ground black;
+      // cap at 4x the median so the ground sits mid-grey and clouds go white.
+      const hi = p98 >= max ? Math.min(p90, 4 * p50) : p98;
+      if (!(hi > p2)) return;
+      ranges.push(`${num(p2)},${num(hi)}`);
     }
+    if (ranges.length) publish(ranges);
   } catch {
     /* no stretch: the image just renders dark */
   }
 }
+
+/** Short but exact enough: reflectance files run 0-0.1. */
+const num = (v: number) => (Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toPrecision(4))));
 
 /** A palette image: read its colour table, then switch it to PNG + colour. */
 async function usePalette(f: Footprint, cogUrl: string): Promise<void> {
@@ -197,9 +256,11 @@ export function onRenderChange(cb: (f: Footprint) => void): void {
 
 /** Nodata choice for f, waiting at most `waitMs` for /info before falling back. */
 export async function nodataFor(f: Footprint, waitMs = 800): Promise<boolean> {
-  if (!staticNodata(f) || f.renderParams) return staticNodata(f);
+  if (!staticNodata(f)) return false;
+  // Waited for even with the item's own render settings: /info also picks
+  // the bands (bandExpression), without which some previews fail.
   const t = await Promise.race([infoRequest(f), new Promise<null>((r) => setTimeout(() => r(null), waitMs))]);
-  return nodataFromType(f, t);
+  return f.renderParams ? true : nodataFromType(f, t);
 }
 
 export function cachedBbox(f: Footprint): Bbox | undefined {
@@ -251,7 +312,7 @@ async function runJob(f: Footprint): Promise<void> {
     if (r.ok) return r.blob();
     // TiTiler answers 500 when it can't read the file (a truncated TIFF:
     // "Failed to read directory at offset …"); gateway errors are 502-504.
-    if (r.status === 500) flag(f, 'unreadable');
+    if (r.status === 500) void flagIfUnreadable(f, r);
     return Promise.reject(new Error(`HTTP ${r.status}`));
   });
   // A white surround: ask again with nodata=255 (once), and tell the map
@@ -278,13 +339,29 @@ async function runJob(f: Footprint): Promise<void> {
 // thumbnail of it is blank too), or it can't be read at all (RIT's 2018
 // Port-au-Prince mosaic is truncated: its TIFF index points past the end).
 // Found out when the preview is fetched; the UI flags them.
-export type Problem = 'empty' | 'unreadable';
+export type Problem = 'empty' | 'unreadable' | 'unreachable';
 const problems = new Map<string, Problem>();
 const problemListeners = new Set<(f: Footprint) => void>();
 function flag(f: Footprint, p: Problem): void {
   if (problems.get(key(f)) === p) return;
   problems.set(key(f), p);
   for (const cb of problemListeners) cb(f);
+}
+/**
+ * Flag a 500 from TiTiler as unreadable (or unreachable), unless it only couldn't encode the
+ * result ("Could not encode array of shape (5,…)": a band layout the
+ * choice above doesn't cover). The file is fine and its tiles may still draw.
+ */
+async function flagIfUnreadable(f: Footprint, r: Response): Promise<void> {
+  const detail = await r
+    .clone()
+    .json()
+    .then((j) => String(j?.detail ?? ''))
+    .catch(() => '');
+  if (/could not encode/i.test(detail)) return;
+  // The file's own host refused TiTiler ("HTTP response code: 403", Tha Baw
+  // Seik UAV Imagery): nothing wrong with the file that we know of.
+  flag(f, /HTTP response code: 40[34]/.test(detail) ? 'unreachable' : 'unreadable');
 }
 export function problemOf(f: Footprint): Problem | undefined {
   return problems.get(key(f));
