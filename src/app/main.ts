@@ -150,18 +150,28 @@ function sortFootprints(list: Footprint[], sort: Sort): Footprint[] {
 function captureListView() {
   return {
     camera: {
-      center: map.getCenter().toArray(), zoom: map.getZoom(),
+      center: map.getCenter(), zoom: map.getZoom(),
       bearing: map.getBearing(), pitch: map.getPitch(), roll: map.getRoll(),
     },
     visible: state.visible,
     hidden: state.hidden,
   };
 }
+let returningToList = false;
 let listView: ReturnType<typeof captureListView> | null = null;
 
 function backToImages(): void {
   if (listView) {
-    map.jumpTo(listView.camera);
+    const camera = listView.camera;
+    const distance = Math.abs(map.getZoom() - camera.zoom);
+    map.stop();
+    if (distance > 0.001 || map.getCenter().distanceTo(camera.center) > 0.01 ||
+        map.getBearing() !== camera.bearing || map.getPitch() !== camera.pitch || map.getRoll() !== camera.roll) {
+      // Keep the saved list in place while intermediate tiles arrive.
+      returningToList = true;
+      map.once('moveend', () => { returningToList = false; });
+      map.flyTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
+    }
     state.zoom = listView.camera.zoom;
     state.visible = listView.visible;
     state.hidden = listView.hidden;
@@ -179,6 +189,7 @@ let footprintsSeen = false;
 let wideningFromEmpty = false;
 
 function refreshFromMap(): void {
+  if (returningToList) return;
   state.zoom = map.getZoom();
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;

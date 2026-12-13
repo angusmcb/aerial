@@ -5,5 +5,13 @@ export function needsZoomHint(corners: { x: number; y: number }[], width: number
   const ys = corners.map(p => p.y);
   const visibleWidth = Math.min(width, Math.max(...xs)) - Math.max(0, Math.min(...xs));
   const visibleHeight = Math.min(height, Math.max(...ys)) - Math.max(0, Math.min(...ys));
-  return Math.max(0, visibleWidth) * Math.max(0, visibleHeight) < width * height * 0.05;
+  if (visibleWidth <= 0 || visibleHeight <= 0) return true;
+  const area = visibleWidth * visibleHeight;
+  if (area >= width * height * 0.05) return false;
+
+  // Narrow satellite strips can fill the frame along one axis alone.
+  // Keep the hint for a clipped edge of a larger image.
+  const fullArea = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+  const spansView = visibleWidth >= width * 0.6 || visibleHeight >= height * 0.6;
+  return !spansView || area < fullArea * 0.8;
 }
