@@ -90,6 +90,8 @@ test('zoom emphasis follows visible image bounds as the map moves', () => {
 
 test('fitted satellite strips lose emphasis while small or clipped strips retain it', () => {
   const hint = (x, y, w, h) => needsZoomHint([{ x, y }, { x: x + w, y: y + h }], 1200, 800);
+  // On phones the map grows from 52% to 72% of the screen during fit.
+  assert.equal(needsZoomHint([{ x: 185, y: 145 }, { x: 206, y: 464 }], 390, 608), false);
   assert.equal(hint(578, 60, 44, 680), false);
   assert.equal(hint(60, 388, 1080, 24), false);
   assert.equal(hint(590, 250, 20, 300), true);

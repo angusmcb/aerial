@@ -12,6 +12,6 @@ export function needsZoomHint(corners: { x: number; y: number }[], width: number
   // Narrow satellite strips can fill the frame along one axis alone.
   // Keep the hint for a clipped edge of a larger image.
   const fullArea = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
-  const spansView = visibleWidth >= width * 0.6 || visibleHeight >= height * 0.6;
+  const spansView = visibleWidth >= width * 0.5 || visibleHeight >= height * 0.5;
   return !spansView || area < fullArea * 0.8;
 }
