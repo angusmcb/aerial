@@ -1,6 +1,6 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
-import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike } from 'maplibre-gl';
+import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
@@ -92,6 +92,50 @@ export interface MapView {
 // style (which then has no glyphs URL: see withoutDownloads in vite.config.ts).
 const REGULAR_FONT = typeof basemapStyle === 'string' || basemapStyle.glyphs ? ['Noto Sans Regular'] : ['Noto Sans Regular', 'system-ui'];
 
+const WATER = 'rgb(187, 200, 211)';
+
+/**
+ * Soft light and shadow over the globe (.globe-shade in app.css), kept on
+ * its outline as it moves. MapLibre has no call for the globe's size on
+ * screen, so its edge is found from the map itself: a screen point is on
+ * the globe where turning it into a position and back lands on the same
+ * point. Fades out as the globe grows past the screen, by zoom 5.
+ */
+function shadeGlobe(map: MlMap): void {
+  const el = document.createElement('div');
+  el.className = 'globe-shade';
+  map.getContainer().appendChild(el);
+  const place = () => {
+    const opacity = Math.min(1, Math.max(0, (5 - map.getZoom()) / 2));
+    const { clientWidth: w, clientHeight: h } = map.getCanvas();
+    const on = (x: number, y: number) => {
+      const p = map.project(map.unproject([x, y]));
+      return Math.hypot(p.x - x, p.y - y) < 0.5;
+    };
+    // Distance from the screen centre to the edge along (dx, dy), to 0.01 px.
+    const edge = (dx: number, dy: number) => {
+      let [lo, hi] = [0, Math.hypot(w, h)];
+      for (let i = 0; i < 18; i++) {
+        const mid = (lo + hi) / 2;
+        if (on(w / 2 + dx * mid, h / 2 + dy * mid)) lo = mid;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const [right, left, down, up] = opacity ? [edge(1, 0), edge(-1, 0), edge(0, 1), edge(0, -1)] : [0, 0, 0, 0];
+    const r = (right + left + down + up) / 4;
+    if (r < 1) {
+      el.style.display = 'none';
+      return;
+    }
+    const [x, y] = [w / 2 + (right - left) / 2, h / 2 + (down - up) / 2];
+    Object.assign(el.style, { display: '', opacity: String(opacity), left: `${x - r}px`, top: `${y - r}px`, width: `${2 * r}px`, height: `${2 * r}px` });
+  };
+  map.on('move', place);
+  map.on('resize', place);
+  place();
+}
+
 export function createMapView(container: string, start: { center: [number, number]; zoom: number }): MapView {
   const map = new MlMap({ container, style: basemapStyle, ...start, attributionControl: false });
   // Credits sit behind the (i) button until clicked. The basemap's own
@@ -135,16 +179,26 @@ export function createMapView(container: string, start: { center: [number, numbe
   map.on('zoom', alignLabels);
   map.once('style.load', () => {
     map.setProjection({ type: 'globe' });
-    // A faint glow round the globe's edge, gone by the time it flattens.
-    map.setSky({ 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.45, 5, 0.45, 7, 0] });
+    shadeGlobe(map);
+    // Only a trace of MapLibre's atmosphere at the globe's edge (globe-shade
+    // below gives the depth), gone by the time it flattens.
+    map.setSky({ 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.12, 5, 0.12, 7, 0] });
+    // Positron's sea, a touch bluer.
+    if (map.getLayer('water')) map.setPaintProperty('water', 'fill-color', WATER);
     // Until the first tiles have drawn, the globe is only the background
     // layer, which in Positron is the land colour: a white disc. Show it as
-    // sea instead, and switch back once the map is first complete.
-    const water = map.getLayer('water') && map.getPaintProperty('water', 'fill-color');
+    // sea instead, and switch back as soon as the first basemap tile arrives:
+    // land is that background showing through, so waiting any longer leaves
+    // the tiles' borders and coastlines drawn over sea-coloured land.
     const land = map.getLayer('background') && map.getPaintProperty('background', 'background-color');
-    if (water && land) {
-      map.setPaintProperty('background', 'background-color', water as string); // a plain colour in Positron
-      map.once('load', () => map.setPaintProperty('background', 'background-color', land));
+    if (map.getLayer('water') && land) {
+      map.setPaintProperty('background', 'background-color', WATER);
+      const firstTile = (e: MapSourceDataEvent) => {
+        if (e.sourceId !== 'openmaptiles' || !e.tile) return;
+        map.off('sourcedata', firstTile);
+        map.setPaintProperty('background', 'background-color', land);
+      };
+      map.on('sourcedata', firstTile);
     }
     // Draw basemap labels and icons on the surface rather than upright in
     // the screen: on the globe they curve and foreshorten with the Earth

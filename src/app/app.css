@@ -16,6 +16,14 @@ button, select, input { font: inherit; color: inherit; }
 .layout { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 0; }
 /* Space around the globe: night blue, a shade lighter behind the globe. */
 #map { position: relative; min-height: 0; background: #1d2d41 radial-gradient(ellipse at 50% 45%, #253a54 0%, #1d2d41 50%, #172436 100%); }
+/* Over the globe (placed by mapview.ts): lit softly from the upper left,
+   a little darker towards its edge, with a faint shadow. Meant to give it
+   depth without being noticed. */
+.globe-shade {
+  position: absolute; z-index: 1; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle at 36% 30%, rgb(255 255 255 / 8%) 0%, rgb(255 255 255 / 0%) 45%, rgb(15 25 40 / 0%) 62%, rgb(15 25 40 / 8%) 86%, rgb(15 25 40 / 18%) 100%);
+  box-shadow: 6px 10px 36px rgb(5 10 20 / 35%);
+}
 aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: #fff; }
 
 /* At the bottom of the sidebar, under the list. */
