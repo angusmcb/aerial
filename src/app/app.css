@@ -47,6 +47,10 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 .card { display: grid; grid-template-columns: 72px 1fr; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 .card:hover, .card:focus { background: var(--bg-soft); outline: none; }
 img.failed { visibility: hidden; }
+/* A thumbnail waiting for its image (src is set once it's fetched, see
+   edges.ts): drawn as nothing over its grey box, not Chrome's empty-image
+   frame and icon. */
+img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"); }
 .card img, .nothumb { width: 72px; height: 72px; object-fit: contain; background: var(--bg-soft); border-radius: 4px; }
 .meta { min-width: 0; }
 .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

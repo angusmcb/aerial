@@ -6,7 +6,8 @@ import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type Expre
 // is bundled in as text instead (it imports nothing) and started from a
 // blob, which also saves a request.
 import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
-import { FetchSource, PMTiles, Protocol, type RangeResponse, type Source } from 'pmtiles';
+import { PMTiles, Protocol } from 'pmtiles';
+import { PrefetchedSource, pageReads } from './earlyreads';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
 import basemapStyle from 'virtual:basemap-style';
 import { cleaned } from './edges';
@@ -32,40 +33,9 @@ type Bbox = [number, number, number, number];
 // (Without its source-map comment, which from a blob can only 404.)
 setWorkerUrl(URL.createObjectURL(new Blob([maplibreWorkerCode.replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')], { type: 'text/javascript' })));
 
-/**
- * The footprint archive, whose first 16 KiB (header and root directory) the
- * page itself starts fetching before this script runs (window.footprintHead,
- * see vite.config.ts): this hands that response to PMTiles as its first read.
- */
-class EarlyStartSource implements Source {
-  private inner: FetchSource;
-  private early: Promise<Response | undefined> | undefined;
-  constructor(url: string, early: Promise<Response | undefined> | undefined) {
-    this.inner = new FetchSource(url);
-    this.early = early;
-  }
-  getKey = () => this.inner.getKey();
-  async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string): Promise<RangeResponse> {
-    const early = offset === 0 && length === 16384 ? this.early : undefined;
-    this.early = undefined; // one use only
-    const r = await early?.catch(() => undefined);
-    if (r?.status === 206) {
-      const e = r.headers.get('ETag');
-      return {
-        data: await r.arrayBuffer(),
-        etag: e && !e.startsWith('W/') ? e : undefined, // as FetchSource: weak ETags don't identify bytes
-        cacheControl: r.headers.get('Cache-Control') ?? undefined,
-        expires: r.headers.get('Expires') ?? undefined,
-      };
-    }
-    // Not a range response (a proxy ignoring Range): stop the download of
-    // the whole archive and read as usual.
-    if (r) void r.body?.cancel();
-    return this.inner.getBytes(offset, length, signal, etag);
-  }
-}
 const protocol = new Protocol();
-const footprintArchive = new PMTiles(new EarlyStartSource(FOOTPRINTS_PMTILES, (window as { footprintHead?: Promise<Response | undefined> }).footprintHead));
+// Its first reads were started by the page itself (see earlyreads.ts).
+const footprintArchive = new PMTiles(new PrefetchedSource(FOOTPRINTS_PMTILES, pageReads()));
 protocol.add(footprintArchive);
 void footprintArchive.getHeader().catch(() => undefined); // start now (it may already be on its way)
 addProtocol('pmtiles', protocol.tile);

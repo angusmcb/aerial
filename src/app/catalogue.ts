@@ -13,6 +13,7 @@ export interface Entry {
 
 // Inlined into the page (as a blob), like everything else.
 import CatalogueWorker from './catalogue.worker.ts?worker&inline';
+import { pageReads, settledReads } from './earlyreads';
 
 let loading: Promise<Entry[]> | null = null;
 
@@ -28,6 +29,8 @@ export function loadCatalogue(): Promise<Entry[]> {
       worker.terminate();
       reject(new Error(e.message));
     };
+    // The archive's header and first directories, already read by the page.
+    void settledReads(pageReads()).then((reads) => worker.postMessage({ reads }));
   }).catch((err) => {
     loading = null; // try again next time
     throw err;

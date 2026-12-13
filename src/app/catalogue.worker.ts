@@ -5,17 +5,24 @@ import { PbfReader } from 'pbf';
 import { PMTiles, findTile, zxyToTileId } from 'pmtiles';
 import { FOOTPRINTS_PMTILES, FOOTPRINT_LAYER, searchHaystack } from './oam';
 import type { Entry } from './catalogue';
+import { PrefetchedSource, asPending, type EarlyRead } from './earlyreads';
 
 const INDEX_ZOOM = 7;
 
-// Its own reader: a worker can't share the map's, which only costs the
-// archive header and directories again (they are small and HTTP-cached).
-const footprintArchive = new PMTiles(FOOTPRINTS_PMTILES);
+// Its own reader (a worker can't share the map's), starting from the bytes
+// the page has already read: the header and first directories, which it
+// would otherwise fetch again (from the HTTP cache at best; never on
+// Chromium for Windows, which doesn't cache range responses).
+let footprintArchive: PMTiles;
 
-build().then(
-  (entries) => postMessage({ entries }),
-  (err) => postMessage({ error: String(err) }),
-);
+onmessage = (e: MessageEvent<{ reads: EarlyRead[] }>) => {
+  onmessage = null;
+  footprintArchive = new PMTiles(new PrefetchedSource(FOOTPRINTS_PMTILES, asPending(e.data.reads)));
+  build().then(
+    (entries) => postMessage({ entries }),
+    (err) => postMessage({ error: String(err) }),
+  );
+};
 
 async function build(): Promise<Entry[]> {
   const byId = new Map<string, Entry>();

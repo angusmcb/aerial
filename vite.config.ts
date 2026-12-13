@@ -130,11 +130,16 @@ function basemapStyle(): Plugin {
 /**
  * At the top of the page, before the app's own 1.8 MB script has even been
  * parsed (meta charset stays first):
- * - start reading the footprint archive's header, the first thing the map
- *   and list wait for (mapview.ts picks the response up from
- *   window.footprintHead). The same 16 KiB range PMTiles reads first, and
- *   like PMTiles, uncached in Chromium on Windows (its cached range
- *   responses are unreliable there).
+ * - start reading the footprint archive, the first thing the map and list
+ *   wait for: its first 16 KiB (header and root directory, the range PMTiles
+ *   reads first) and, the moment that arrives, the start of its leaf
+ *   directories. The first leaf holds zooms 0-7, every opening view; it sits
+ *   near the end of the file at an offset that changes with each rebuild,
+ *   so only the header can say where. Reading it here rather than when the
+ *   map first asks saves the wait for the app to load and request it.
+ *   earlyreads.ts hands both to PMTiles (window.footprintReads). Like
+ *   PMTiles, uncached in Chromium on Windows (its cached range responses are
+ *   unreliable there).
  * - open connections to the tile hosts; to TiTiler and the STAC API only
  *   when the link opens an image (otherwise they're first used later).
  */
@@ -144,7 +149,9 @@ function earlyFetches(): Plugin {
     transformIndexHtml() {
       const js = `(function(){
 var u=navigator.userAgent,noStore=/Windows/.test(u)&&/Chrome|Chromium|Edg|OPR|Brave/.test(u);
-window.footprintHead=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes=0-16383"},cache:noStore?"no-store":"default"}).catch(function(){});
+var R=window.footprintReads=[];
+function read(s,n){var p=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes="+s+"-"+(s+n-1)},cache:noStore?"no-store":"default"}).then(function(r){if(r.status!==206){if(r.body)r.body.cancel();return}var h=function(k){return r.headers.get(k)||void 0};return r.arrayBuffer().then(function(d){return{offset:s,data:d,etag:h("ETag"),cacheControl:h("Cache-Control"),expires:h("Expires")}})}).catch(function(){});R.push({offset:s,length:n,read:p});return p}
+read(0,16384).then(function(h){if(!h||h.data.byteLength<56)return;var v=new DataView(h.data),u=function(o){return v.getUint32(o+4,true)*4294967296+v.getUint32(o,true)},n=u(48);if(n)read(u(40),Math.min(n,32768))});
 function link(rel,href,as){var l=document.createElement("link");l.rel=rel;l.href=href;l.crossOrigin="anonymous";if(as)l.as=as;document.head.appendChild(l)}
 link("preconnect","${OFM}");
 if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.org");link("preconnect","https://api.imagery.hotosm.org")}
