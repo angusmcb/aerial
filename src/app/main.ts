@@ -144,6 +144,31 @@ function sortFootprints(list: Footprint[], sort: Sort): Footprint[] {
   return [...list].sort(cmp[sort]);
 }
 
+// Keep the original list across image switches, including stack navigation.
+// Restoring its rows immediately lets the sidebar recover its scroll position
+// while MapLibre reloads the tiles for the previous camera.
+function captureListView() {
+  return {
+    camera: {
+      center: map.getCenter().toArray(), zoom: map.getZoom(),
+      bearing: map.getBearing(), pitch: map.getPitch(), roll: map.getRoll(),
+    },
+    visible: state.visible,
+    hidden: state.hidden,
+  };
+}
+let listView: ReturnType<typeof captureListView> | null = null;
+
+function backToImages(): void {
+  if (listView) {
+    map.jumpTo(listView.camera);
+    state.zoom = listView.camera.zoom;
+    state.visible = listView.visible;
+    state.hidden = listView.hidden;
+  }
+  void select(null);
+}
+
 /** Duplicates found for an image while it was in view; kept after panning
  * away, so the details panel doesn't change with the view. */
 const alsoInSeen = new Map<string, Footprint[]>();
@@ -203,6 +228,8 @@ async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: b
   const urlMode = changed ? 'push' : 'replace';
   if (opts.stack) state.stack = opts.stack;
   if (!f) state.stack = [];
+  if (f && !state.selected) listView = captureListView();
+  if (!f) listView = null;
   state.selected = f;
   state.selectedBbox = f ? items.cachedBbox(f) ?? null : null;
   shownId = null;
@@ -670,7 +697,7 @@ async function onAction(action: string): Promise<void> {
       renderSidebar();
       return;
     case 'back':
-      select(null);
+      backToImages();
       return;
     case 'prev':
       stepStack(-1);
@@ -769,7 +796,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLElement && e.target.matches('input, select, textarea')) return;
   if (e.key === '[') stepStack(-1);
   if (e.key === ']') stepStack(1);
-  if (e.key === 'Escape' && state.selected) select(null);
+  if (e.key === 'Escape' && state.selected) backToImages();
 });
 
 // ---------- map events ----------
@@ -951,10 +978,11 @@ async function selectFromUrl(p: URLSearchParams, zoom: boolean): Promise<void> {
   const item = p.get('item');
   const current = state.selected ? `${state.selected.collection}/${state.selected.id}` : null;
   if (item === current) return;
-  if (!item || !item.includes('/')) return select(null);
+  if (!item || !item.includes('/')) return backToImages();
   const [collection, id] = item.split('/');
   try {
     const info = await fetchStac(collection, id);
+    if (new URLSearchParams(location.hash.slice(1)).get('item') !== item) return;
     await select(info.footprint, { zoom });
   } catch (err) {
     console.warn('Could not restore selected item', err);
