@@ -1,3 +1,4 @@
+import { continentIndex } from './continents';
 // The search box: images from the catalogue index (title, provider, Vantor
 // event, item ID; within the current filters) and places from Photon, OSM's
 // geocoder. Choosing an image opens it and a place flies there. It never
@@ -11,7 +12,7 @@ type Bbox = [number, number, number, number];
 export interface SearchHooks {
   filters(): Filters;
   openImage(props: Record<string, unknown>): void;
-  goTo(target: { bbox?: Bbox; center?: [number, number]; zoom?: number }): void;
+  goTo(target: { bbox?: Bbox; center?: [number, number]; zoom?: number; span?: number }): void;
 }
 
 interface Place {
@@ -23,6 +24,7 @@ interface Place {
   center: [number, number];
   bbox?: Bbox;
   zoom: number;
+  span?: number;
 }
 
 type Row =
@@ -40,6 +42,8 @@ const labels: Record<string, string[]> = {
   it: ['Cerca luoghi o immagini', 'Cancella', 'Luoghi', 'Immagini', 'Ricerca…', 'Nessun luogo trovato', 'Nessuna immagine trovata', 'Ricerca non disponibile'],
 };
 const [prompt, clearLabel, placesLabel, imagesLabel, loading, noPlaces, noImages, unavailable] = labels[language] ?? labels.en;
+const continents = continentIndex(navigator.language);
+const continentLabel = ({ fr: 'Continent', de: 'Kontinent', it: 'Continente', es: 'Continente', pt: 'Continente' } as Record<string, string>)[language] ?? 'Continent';
 const PHOTON_LANG = ['en','fr','de','it'].includes(language) ? '&lang=' + language : '';
 const nameHas = (name: string, q: string) => searchWords(q).every(w => haystackHas(' ' + searchWords(name).join(' '), w));
 // Index country names in the search UI languages plus the visitor's
@@ -63,7 +67,7 @@ const PHOTON = 'https://photon.komoot.io/api/';
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void {
+export function createSearch(root: HTMLElement, hooks: SearchHooks): void {
   root.lang = labels[language] ? language : 'en';
   root.innerHTML = `
     <div class="search-box">
@@ -106,7 +110,7 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
     const previous = rows[active];
     const top = places.rows[0];
     const placesFirst = !images.rows.length || (top?.kind === 'place' &&
-      (!!countryName(q) || top.place.rank === 0 || fold(top.place.name) === fold(q) || top.place.rank === 2));
+      (!!top.place.span || !!countryName(q) || top.place.rank === 0 || fold(top.place.name) === fold(q) || top.place.rank === 2));
     rows = placesFirst ? [...places.rows, ...images.rows] : [...images.rows, ...places.rows];
     active = previous ? rows.indexOf(previous) : -1;
     const parts: string[] = [];
@@ -178,7 +182,18 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
       places = { rows: [], loading: false };
       return;
     }
-    places = { rows: [], loading: true };
+    const query = fold(q);
+    const exact = continents.find(c => c.aliases.has(query));
+    // Australia is also a country. Keep that result first, with the
+    // broader Oceania view available in the same list.
+    const australia = country === 'Australia';
+    const local: Row[] = continents.filter(c => australia ? c.aliases.has('oceania') : exact ? c === exact :
+      query.length >= 3 && [...c.aliases].some(alias => alias.startsWith(query))
+    ).map(({ name, center, span }) => ({
+      kind: 'place', place: { name, center, span, zoom: 2, context: continentLabel },
+    }));
+    places = { rows: local, loading: !exact };
+    if (exact) return;
     // Wait for a pause in typing: Photon is a shared free service.
     placeTimer = window.setTimeout(async () => {
       placeAbort = new AbortController();
@@ -207,11 +222,13 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
           return true;
         });
         if (!country) merged.sort((a, b) => Number(fold(b.name) === fold(q)) - Number(fold(a.name) === fold(q)));
-        places = { rows: merged.slice(0, 5).map((place) => ({ kind: 'place', place })), loading: false };
+        const remote: Row[] = merged.filter(p => !local.some(r => r.kind === 'place' && r.place.name === p.name))
+          .slice(0, 5).map(place => ({ kind: 'place', place }));
+        places = { rows: country ? [...remote, ...local] : [...local, ...remote], loading: false };
       } catch (err) {
         if (token !== seq || (err as Error).name === 'AbortError') return;
         placeError = true;
-        places = { rows: [], loading: false };
+        places = { rows: local, loading: false };
       }
       render();
       if (enterPending) enter();
@@ -242,7 +259,7 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
       hooks.openImage(r.entry.props);
       input.value = displayTitle(fromTileProps(r.entry.props));
     } else {
-      hooks.goTo(r.place.bbox ? { bbox: r.place.bbox } : { center: r.place.center, zoom: r.place.zoom });
+      hooks.goTo(r.place.bbox ? { bbox: r.place.bbox } : { center: r.place.center, zoom: r.place.zoom, span: r.place.span });
       input.value = r.place.name;
     }
     clear.hidden = false;
@@ -307,7 +324,7 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
     reset();
     input.focus();
   });
-  return reset;
+
 }
 
 /**

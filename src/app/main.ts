@@ -1,4 +1,4 @@
-import { nearby } from './nearby';
+import { nextZoom } from './nearby';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
 import './app.css';
@@ -157,6 +157,9 @@ function refreshFromMap(): void {
   const unique = uniqueFootprints(shown);
   const { kept, hidden } = dedupe(unique);
   state.visible = kept;
+  if (finding && !map.isMoving() && map.isSourceLoaded('footprints')) {
+    if (kept.length >= 2 || !widen()) stopFinding();
+  }
   for (const f of kept) if (f.alsoIn) alsoInSeen.set(f.id, f.alsoIn);
   state.hidden = Math.max(0, total - unique.length);
   view.setDuplicates(hidden.map((f) => f.id));
@@ -184,6 +187,7 @@ let selectSeq = 0;
  */
 let shownId: string | null = null; // the selected image whose tiles are on the map
 async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: boolean } = {}): Promise<void> {
+  stopFinding();
   const token = ++selectSeq;
   stopSpin();
   if (f && document.body.dataset.panel === 'map') setPanel('split');
@@ -360,12 +364,33 @@ function card(f: Footprint): string {
  * 'sourcedata' handler refreshes once they're in. */
 const listLoading = () => !state.visible.length && (!footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
-// Keep the results attached to the view they were requested for. An
-// unrelated tile refresh must not reset focus or repeat a catalogue scan.
+// Each step waits for the actual filtered, deduplicated footprints. The
+// search index omits some tiny surveys, especially at high zoom.
+let finding = false;
+let findTimer = 0;
+function stopFinding() {
+  finding = false;
+  clearTimeout(findTimer);
+}
+function widen(): boolean {
+  const zoom = nextZoom(map.getZoom(), map.getMinZoom());
+  if (zoom === null) return false;
+  finding = true;
+  clearTimeout(findTimer);
+  findTimer = window.setTimeout(() => {
+    stopFinding();
+    renderSidebar();
+  }, 10000);
+  map.easeTo({ zoom, duration: 420 }, { nearby: true });
+  return true;
+}
+map.on('movestart', event => {
+  if (!('nearby' in event)) stopFinding();
+});
 let nearbyKey = '';
-let suggestions: Footprint[] = [];
 function discovery() {
-  const key = JSON.stringify([map.getCenter(), map.getZoom(), state.filters, state.visible[0]?.id, state.hidden]);
+  const limit = nextZoom(map.getZoom(), map.getMinZoom()) === null;
+  const key = JSON.stringify([limit, map.getCenter(), map.getZoom(), state.filters, state.visible[0]?.id, state.hidden]);
   const existing = $('#content').querySelector<HTMLElement>('.discovery');
   if (existing && key === nearbyKey) return existing;
   nearbyKey = key;
@@ -375,38 +400,13 @@ function discovery() {
   box.innerHTML = `
     <strong>${state.visible.length ? 'Only one image in view' : hidden ? 'No matching imagery here' : 'No imagery in this view'}</strong>
     ${hidden ? `<p>${hidden.toLocaleString()} hidden by filters. <button class="link" data-action="all-filters">Remove all filters</button></p>` : ''}
-    <div class="explore"><button data-action="nearby">Find nearby imagery</button>
-    <button data-action="wider">Zoom out</button></div>
-    <div class="suggestions" aria-live="polite"></div>`;
+    ${limit ? '<p>No more imagery in this direction. Rotate the globe or change your filters.</p>' :
+      '<div class="explore"><button data-action="nearby">Find nearby imagery</button></div>'}`;
   return box;
 }
 
-async function findNearby() {
-  const target = $<HTMLElement>('.suggestions');
-  const button = $<HTMLButtonElement>('[data-action="nearby"]');
-  button.disabled = true;
-  target.textContent = 'Finding nearby imagery…';
-  try {
-    const catalogue = await loadCatalogue();
-    if (!target.isConnected) return;
-    const exclude = new Set(state.visible.flatMap(f => [f.id, ...(f.alsoIn ?? []).map(d => d.id)]));
-    const hits = nearby(catalogue, map.getCenter(), state.filters, exclude);
-    suggestions = hits.map(h => fromTileProps(h.props));
-    target.innerHTML = hits.length ? 'Approximate distance from map centre' + hits.map(({ km }, i) => {
-      const f = suggestions[i];
-      const distance = km < 1 ? '&lt; 1' : Math.round(km).toLocaleString();
-      return `<button data-action="suggestion" data-index="${i}"><strong dir="auto">${esc(displayTitle(f))}</strong>
-        <span>${distance} km · ${esc(displaySub(f))}</span></button>`;
-    }).join('') : 'No other indexed images match. Try changing the filters.';
-    button.hidden = true;
-    if (phone.matches && hits.length) setPanel('list');
-  } catch {
-    target.textContent = 'Catalogue unavailable. Try again or zoom out.';
-    button.disabled = false;
-  }
-}
-
 function renderList(): string {
+  if (finding) return '<div class="empty" role="status">Looking for nearby imagery… <button class="link" data-action="cancel-nearby">Stop</button></div>';
   if (!state.visible.length) {
     if (listLoading()) return '<div class="empty"><p>Loading imagery…</p></div>';
     return '';
@@ -586,7 +586,7 @@ function renderSidebar(): void {
   else if (html) content.innerHTML = html;
   else if (!content.firstElementChild?.classList.contains('discovery')) content.replaceChildren();
   const old = content.querySelector('.discovery');
-  const next = state.visible.length <= 1 && !listLoading() ? discovery() : null;
+  const next = !finding && state.visible.length <= 1 && !listLoading() ? discovery() : null;
   if (old !== next) {
     old?.remove();
     if (next) content.append(next);
@@ -611,10 +611,15 @@ async function onAction(action: string): Promise<void> {
   const f = state.selected;
   switch (action) {
     case 'nearby':
-      return findNearby();
-    case 'wider':
       stopSpin();
-      map.easeTo({ zoom: Math.max(map.getMinZoom(), map.getZoom() - 2) });
+      if (phone.matches && document.body.dataset.panel === 'list') setPanel('split');
+      widen();
+      renderSidebar();
+      return;
+    case 'cancel-nearby':
+      stopFinding();
+      map.stop();
+      renderSidebar();
       return;
     case 'all-filters':
       state.filters = { ...DEFAULT_FILTERS, resolution: '' };
@@ -672,6 +677,7 @@ async function onAction(action: string): Promise<void> {
 }
 
 function applyFilters(): void {
+  stopFinding();
   state.limit = PAGE;
   view.setFilters(state.filters);
   renderFilters();
@@ -701,15 +707,6 @@ $('#search').addEventListener('focusin', e => {
 sidebar.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const action = el.closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action === 'suggestion') {
-    const suggestion = suggestions[Number(el.closest<HTMLElement>('[data-index]')?.dataset.index)];
-    if (suggestion) {
-      resetSearch();
-      if (phone.matches) setPanel('split');
-      void select(suggestion, { stack: [], zoom: true });
-    }
-    return;
-  }
   if (action) return void onAction(action);
   const id = el.closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
@@ -753,16 +750,21 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- map events ----------
 // ---------- search ----------
-const resetSearch = createSearch($('#search'), {
+createSearch($('#search'), {
   filters: () => state.filters,
   openImage: (props) => {
     if (phone.matches) setPanel('split');
     void select(fromTileProps(props), { stack: [], zoom: true });
   },
-  goTo: ({ bbox, center, zoom }) => {
+  goTo: ({ bbox, center, zoom, span }) => {
+    stopFinding();
     if (phone.matches) setPanel('split');
     stopSpin();
     if (state.selected) void select(null);
+    if (span && center) {
+      const el = map.getContainer();
+      zoom = Math.log2(Math.min(el.clientWidth, el.clientHeight) * span / 144);
+    }
     if (bbox) map.fitBounds(bbox, { padding: 40, maxZoom: 16, duration: 900 });
     else if (center) map.flyTo({ center, zoom: zoom ?? 12, duration: 900 });
   },

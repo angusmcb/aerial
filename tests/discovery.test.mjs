@@ -8,7 +8,8 @@ const server = await createServer({
 after(() => server.close());
 const { displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, fmtBytes, fmtGsd, DEFAULT_FILTERS } =
   await server.ssrLoadModule('/src/app/oam.ts');
-const { nearby } = await server.ssrLoadModule('/src/app/nearby.ts');
+const { continentIndex } = await server.ssrLoadModule('/src/app/continents.ts');
+const { nextZoom } = await server.ssrLoadModule('/src/app/nearby.ts');
 
 test('search preserves non-Latin vowel marks and accepts accents and unspaced names', () => {
   const title = 'São_Paulo · Straße · 東京都新宿区 · काली';
@@ -36,10 +37,18 @@ test('resolution and file size use the same decimal conventions', () => {
   assert.equal(fmtGsd(2), decimal + ' m');
 });
 
-test('nearby excludes visible and filtered images and crosses the date line', () => {
-  const entry = (_id, x, gsd = 0.1) => ({ props: { _id, gsd }, bbox: [x, 0, x, 0] });
-  const result = nearby([entry('here', 179), entry('west', 170), entry('east', -179),
-    entry('coarse', 179, 5)], { lng: 179, lat: 0 }, DEFAULT_FILTERS, new Set(['here']));
-  assert.deepEqual(result.map(h => h.props._id), ['east', 'west']);
-  assert.equal(Math.round(result[0].km), 222);
+test('nearby widens the view in bounded steps', () => {
+  assert.equal(nextZoom(16, 0), 14);
+  assert.equal(nextZoom(8, 0), 7);
+  assert.equal(nextZoom(0.3, -2), 0);
+  assert.equal(nextZoom(0, -2), null);
+  assert.equal(nextZoom(2, 2), null);
+});
+
+test('all seven continents resolve across languages independently of the geocoder', () => {
+  const regions = continentIndex('en');
+  for (const [q, name] of Object.entries({
+    afrique: 'Africa', europa: 'Europe', asien: 'Asia', oceanie: 'Oceania',
+    'america del norte': 'North America', 'sudamerica': 'South America', antarktis: 'Antarctica',
+  })) assert.equal(regions.find(r => r.aliases.has(q))?.name, name);
 });

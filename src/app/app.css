@@ -142,18 +142,16 @@ code { font-size: 11px; }
   white-space: normal;
   overflow: hidden;
 }
-.title, .search-main, .details h2, dd, .suggestions button { overflow-wrap: anywhere; }
+.title, .search-main, .details h2, dd { overflow-wrap: anywhere; }
 .discovery { padding: 16px 12px; }
-.discovery p, .suggestions { color: var(--muted); font-size: 12px; }
+.discovery p { color: var(--muted); font-size: 12px; }
 .explore { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
-.explore button, .suggestions button {
+.explore button {
   background: white; border: 1px solid var(--line); border-radius: 6px;
   padding: 9px 12px; cursor: pointer; color: var(--blue);
 }
 .explore button:first-child { background: var(--blue); color: white; }
-.suggestions button { width: 100%; text-align: start; margin-top: 6px; font-size: 13px; }
-.suggestions span { display: block; color: var(--muted); font-size: 12px; }
-.explore button:hover, .suggestions button:hover { border-color: var(--blue); }
+.explore button:hover { border-color: var(--blue); }
 .panel-size { display: none; }
 @media (max-width: 720px) {
   body { height: 100dvh; }
