@@ -95,3 +95,21 @@ export function maxarTitle(raw: string, sensor: string): string | undefined {
     .replace(/^(?:geoeye-?|geo?)0?1$/i, 'GeoEye-1');
   return `${satellite || 'Satellite'} scene · …${scene[0].slice(-8)}`;
 }
+
+// Most all-caps titles are place names. Leave short labels, scene IDs and
+// mixed-case spelling alone. Count letters outside alphanumeric tile codes.
+const acronyms = new Set(['UAV', 'UAS', 'GIS', 'GPS', 'RGB', 'NDVI', 'DEM', 'DSM', 'DTM', 'UTM', 'LIDAR', 'NASA', 'NOAA', 'USA', 'DRC', 'UK', 'EU', 'UN', 'EPAMIG', 'UFV', 'CRP', 'RU', 'BBT', 'MU', 'NW', 'NE', 'SW', 'SE']);
+export function titleCaseForDisplay(title: string): string {
+  if (/\p{Lu}/u.test(title) && !/\p{Ll}/u.test(title)) {
+    const words = title.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+    const letters = words.filter(w => !/\p{N}/u.test(w)).join('');
+    if ([...letters].length > 5) {
+      return title.replace(/[\p{L}\p{M}\p{N}]+/gu, (word, offset) => {
+        if (/\p{N}/u.test(word) || acronyms.has(word)) return word;
+        if (offset > 0 && /^(OF|THE|AND|DE|DA|DO|DEL|DES|DU|DI|DOS|DAS|Y|ET)$/.test(word)) return word.toLowerCase();
+        return word.toLowerCase().replace(/\p{L}/u, letter => letter.toUpperCase());
+      });
+    }
+  }
+  return title.replace(/\p{L}/u, letter => letter.toUpperCase());
+}

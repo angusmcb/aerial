@@ -15,6 +15,7 @@ const { nearbyZoom } = await server.ssrLoadModule('/src/app/nearby.ts');
 
 const { countryAtCentre, decodeArcs } = await server.ssrLoadModule('/src/app/country.ts');
 const { needsZoomHint } = await server.ssrLoadModule('/src/app/zoom.ts');
+const { imageNavigation } = await server.ssrLoadModule('/src/app/navigation.ts');
 test('search preserves non-Latin vowel marks and accepts accents and unspaced names', () => {
   const title = 'São_Paulo · Straße · 東京都新宿区 · काली';
   const hay = searchHaystack({ title });
@@ -200,6 +201,40 @@ test('all sources capitalise only the first letter after title cleanup', () => {
     ['openaerialmap', 'Local', '東京 UAV', '東京 UAV'],
   ]) {
     const f = fromTileProps({ collection, provider, title });
+    assert.equal(displayTitle(f), expected);
+    assert.equal(f.title, title);
+  }
+});
+
+test('image navigation follows the entire sorted view beyond the first page', () => {
+  const view = Array.from({ length: 125 }, (_, i) => ({ id: String(125 - i) }));
+  assert.deepEqual(imageNavigation(view, '26'), {
+    label: 'Image 100 of 125 in view', previous: view[98], next: view[100],
+  });
+  assert.equal(imageNavigation(view, '125').previous, undefined);
+  assert.equal(imageNavigation(view, '1').next, undefined);
+  assert.equal(imageNavigation(view.slice(99), '26').label, 'Image 1 of 26 in view');
+});
+
+test('panning away excludes the open image and starts at the first visible result', () => {
+  const first = { id: 'a' };
+  assert.deepEqual(imageNavigation([first], 'other'), {
+    label: '1 image in view', previous: undefined, next: first,
+  });
+  assert.equal(imageNavigation([], 'other').next, undefined);
+  assert.equal(imageNavigation([first], 'a').next, undefined);
+});
+
+test('all-caps titles keep short labels, mixed case, acronyms and identifiers', () => {
+  for (const [title, expected] of [
+    ['USB', 'USB'], ['EBSE', 'EBSE'], ['NDC S4', 'NDC S4'],
+    ['FAZENDA_POMBO_2026_12_01', 'Fazenda Pombo'],
+    ['BATU KARAMPUANG', 'Batu Karampuang'], ['NEW YORK UAV R2C5', 'New York UAV R2C5'],
+    ['ÉCOLE DE PARIS', 'École de Paris'], ['RIO DE JANEIRO', 'Rio de Janeiro'],
+    ['NDVI SURVEY', 'NDVI Survey'], ['Aerial UAV SURVEY', 'Aerial UAV SURVEY'],
+    ['10300100A2A41000', '10300100A2A41000'],
+  ]) {
+    const f = fromTileProps({ title });
     assert.equal(displayTitle(f), expected);
     assert.equal(f.title, title);
   }

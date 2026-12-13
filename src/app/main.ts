@@ -1,3 +1,4 @@
+import { imageNavigation } from './navigation';
 import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -51,7 +52,6 @@ interface State {
   selected: Footprint | null;
   selectedBbox: [number, number, number, number] | null;
   selectedNodata: boolean;
-  stack: Footprint[]; // images under the last map click, newest first
   limit: number;
   buildings: Buildings | null; // detected buildings for the selected image
   showBuildings: boolean;
@@ -91,7 +91,6 @@ const state: State = {
   selected: null,
   selectedBbox: null,
   selectedNodata: true,
-  stack: [],
   limit: PAGE,
   buildings: null,
   showBuildings: true,
@@ -145,7 +144,7 @@ function sortFootprints(list: Footprint[], sort: Sort): Footprint[] {
   return [...list].sort(cmp[sort]);
 }
 
-// Keep the original list across image switches, including stack navigation.
+// Keep the original list across image switches, including previous/next navigation.
 // Restoring its rows immediately lets the sidebar recover its scroll position
 // while MapLibre reloads the tiles for the previous camera.
 function captureListView() {
@@ -175,7 +174,7 @@ function backToImages(): void {
       map.easeTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
     }
     state.zoom = listView.camera.zoom;
-    state.visible = listView.visible;
+    state.visible = sortFootprints(listView.visible, state.sort);
     state.hidden = listView.hidden;
   }
   void select(null);
@@ -206,16 +205,18 @@ function refreshFromMap(): void {
     }
     stopFinding();
   }
-  state.visible = kept;
+  state.visible = sortFootprints(kept, state.sort);
   for (const f of kept) if (f.alsoIn) alsoInSeen.set(f.id, f.alsoIn);
   state.hidden = Math.max(0, total - unique.length);
   view.setDuplicates(hidden.map((f) => f.id));
   renderSidebar();
   // Everything in view, list order first: a click anywhere should find its
   // placeholder already cached.
-  const sorted = sortFootprints(kept, state.sort);
-  if (state.selected) void items.fetchBboxes(sorted.slice(0, PAGE * 2));
-  items.prefetch(sorted);
+  items.prefetch(state.visible);
+  if (state.selected) {
+    void items.fetchBboxes(state.visible.slice(0, PAGE * 2));
+    preloadNeighbours(state.selected);
+  }
 }
 
 let refreshTimer = 0;
@@ -235,14 +236,12 @@ let selectSeq = 0;
  * without restarting the preview.
  */
 let shownId: string | null = null; // the selected image whose tiles are on the map
-async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: boolean } = {}): Promise<void> {
+async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promise<void> {
   stopFinding();
   const token = ++selectSeq;
   stopSpin();
   const changed = (state.selected?.id ?? null) !== (f?.id ?? null);
   const urlMode = changed ? 'push' : 'replace';
-  if (opts.stack) state.stack = opts.stack;
-  if (!f) state.stack = [];
   if (f && !state.selected) listView = captureListView();
   if (!f) listView = null;
   state.selected = f;
@@ -313,24 +312,22 @@ async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: b
   }
 }
 
-/** The images either side in the stack: their preview (panel and map
+/** The images either side in the current view: their preview (panel and map
  * placeholder) first in the prefetch queue, and their tiles for this view
  * in the browser cache, so ‹ and › switch without waiting. */
 function preloadNeighbours(f: Footprint): void {
-  const i = state.stack.findIndex((s) => s.id === f.id);
-  if (i < 0) return;
-  const around = [state.stack[i + 1], state.stack[i - 1]].filter((s): s is Footprint => !!s);
+  const { previous, next } = imageNavigation(state.visible, f.id);
+  const around = [next, previous].filter((s): s is Footprint => !!s);
   items.prefetchFirst([f, ...around]); // f too: a linked image may not be in the list yet
   for (const s of around) {
     void items.nodataFor(s, 15_000).then((nodata) => view.warmTiles(s, items.cachedBbox(s), nodata));
   }
 }
 
-function stepStack(delta: number): void {
-  if (!state.selected || state.stack.length < 2) return;
-  const i = state.stack.findIndex((f) => f.id === state.selected!.id);
-  const next = state.stack[i + delta];
-  if (next) select(next); // no wrapping past either end
+function stepImage(direction: 'previous' | 'next'): void {
+  if (!state.selected) return;
+  const target = imageNavigation(state.visible, state.selected.id)[direction];
+  if (target) void select(target);
 }
 
 // ---------- late render changes ----------
@@ -346,7 +343,7 @@ items.onRenderChange((f) => {
   }
   // Only once its tiles are on the map: a select still in progress picks the
   // stretch up itself, and restarting it would cancel its zoom.
-  if (state.selected?.id === f.id && shownId === f.id) void select(state.selected, { stack: state.stack, zoom: false });
+  if (state.selected?.id === f.id && shownId === f.id) void select(state.selected, { zoom: false });
 });
 
 // ---------- broken files ----------
@@ -549,7 +546,7 @@ function reconcileList(content: HTMLElement): void {
     content.innerHTML = '<ul class="cards"></ul><div class="more-slot"></div>';
     ul = content.querySelector<HTMLUListElement>(':scope > ul.cards')!;
   }
-  const list = sortFootprints(state.visible, state.sort);
+  const list = state.visible;
   const shown = list.slice(0, state.limit);
   void items.fetchBboxes(list.slice(0, Math.max(state.limit, PAGE * 2)));
   shown.forEach((f, i) => {
@@ -597,13 +594,12 @@ function renderBuildingsChip(): void {
 
 
 function renderDetails(f: Footprint): string {
-  const i = state.stack.findIndex((s) => s.id === f.id);
-  const stackNav =
-    state.stack.length > 1 && i >= 0
-      ? `<div class="stack"><button data-action="prev" title="Previous image here ([)" ${i === 0 ? 'disabled' : ''}>‹</button>
-         <span>Image ${i + 1} of ${state.stack.length} at this point</span>
-         <button data-action="next" title="Next image here (])" ${i === state.stack.length - 1 ? 'disabled' : ''}>›</button></div>`
-      : '';
+  const { previous, next, label } = imageNavigation(state.visible, f.id);
+  const navigation = previous || next
+    ? `<div class="stack"><button data-action="prev" aria-label="Previous image" title="Previous image in view ([)" ${previous ? '' : 'disabled'}>‹</button>
+       <span>${label}</span>
+       <button data-action="next" aria-label="Next image" title="Next image in view (])" ${next ? '' : 'disabled'}>›</button></div>`
+    : '';
   // Same URL as the map placeholder, so it is fetched once.
   const thumb = `<img class="big" data-clean-src="${esc(previewUrl(f, 512, true, state.selectedNodata))}" alt="" />`;
   const row = (k: string, v: string) => (v ? `<dt>${k}</dt><dd>${v}</dd>` : '');
@@ -613,7 +609,7 @@ function renderDetails(f: Footprint): string {
   const later = (k: string, v: string) => `<dt>${k}</dt><dd>${v || (stacKnown ? '–' : '&nbsp;')}</dd>`;
   return `<div class="details">
     <button class="link back" data-action="back">← All images in view</button>
-    ${stackNav}
+    ${navigation}
     ${thumb}
     <h2 title="${esc(f.title)}">${esc(displayTitle(f))}</h2>
     ${items.problemOf(f) ? `<p class="problem-note">${PROBLEM_TEXT[items.problemOf(f)!].note}</p>` : ''}
@@ -670,7 +666,7 @@ function renderSidebar(): void {
     if (html === lastDetails && content.querySelector('.details')) return;
     lastDetails = html;
     if (panelFor === null) listScroll = content.scrollTop; // before the details replace the list
-    // Keep the same preview <img> across a re-render (e.g. the stack counter
+    // Keep the same preview <img> across a re-render (e.g. the image counter
     // changed), so it doesn't blank and reload.
     const oldImg = content.querySelector<HTMLImageElement>('img.big');
     content.innerHTML = html;
@@ -745,10 +741,10 @@ async function onAction(action: string): Promise<void> {
       backToImages();
       return;
     case 'prev':
-      stepStack(-1);
+      stepImage('previous');
       return;
     case 'next':
-      stepStack(1);
+      stepImage('next');
       return;
   }
   if (!f) return;
@@ -796,7 +792,7 @@ function applyFilters(): void {
 }
 
 function openCard(f: Footprint) {
-  void select(f, { stack: [], zoom: map.getZoom() < PREVIEW_MIN_ZOOM });
+  void select(f, { zoom: map.getZoom() < PREVIEW_MIN_ZOOM });
 }
 
 const sidebar = $('#sidebar');
@@ -831,6 +827,7 @@ sidebar.addEventListener('change', (e) => {
     applyFilters();
   } else if (el.id === 'sort') {
     state.sort = el.value as Sort;
+    state.visible = sortFootprints(state.visible, state.sort);
     state.limit = PAGE;
     writeUrl();
     renderSidebar();
@@ -839,8 +836,8 @@ sidebar.addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLElement && e.target.matches('input, select, textarea')) return;
-  if (e.key === '[') stepStack(-1);
-  if (e.key === ']') stepStack(1);
+  if (e.key === '[') stepImage('previous');
+  if (e.key === ']') stepImage('next');
   if (e.key === 'Escape' && state.selected) backToImages();
 });
 
@@ -849,7 +846,7 @@ document.addEventListener('keydown', (e) => {
 const resetSearch = createSearch($('#search'), {
   filters: () => state.filters,
   openImage: (props) => {
-    void select(fromTileProps(props), { stack: [], zoom: true });
+    void select(fromTileProps(props), { zoom: true });
   },
   goTo: ({ bbox, center, zoom, span }) => {
     stopFinding();
@@ -896,7 +893,6 @@ view.ready.then(async () => {
     wideningFromEmpty = false;
     if (spinning) return; // spin() refreshes on its own schedule
     scheduleRefresh();
-    if (state.selected) preloadNeighbours(state.selected); // tiles for the new view
   });
   map.on('sourcedata', (e) => {
     if (e.sourceId === 'footprints' && e.isSourceLoaded) {
@@ -928,11 +924,7 @@ view.ready.then(async () => {
   map.on('mouseout', () => view.setHover(null));
   map.on('click', (e) => {
     const here = imagesAt(e);
-    if (!here.length) return;
-    if (here[0].id === state.selected?.id) {
-      state.stack = here;
-      renderSidebar();
-    } else select(here[0], { stack: here });
+    if (here.length && here[0].id !== state.selected?.id) void select(here[0]);
   });
 
   await selectFromUrl(params, !params.has('lat'));
@@ -951,6 +943,7 @@ view.ready.then(async () => {
     const sort = (p.get('sort') as Sort) ?? 'newest';
     if (sort !== state.sort) {
       state.sort = sort;
+      state.visible = sortFootprints(state.visible, state.sort);
       ($('#sort') as HTMLSelectElement).value = sort;
       renderSidebar();
     }

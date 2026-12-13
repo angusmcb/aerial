@@ -355,7 +355,9 @@ export function createMapView(container: string, start: { center: [number, numbe
     const done = () => {
       map.off('sourcedata', check);
       clearTimeout(timer);
-      removePreview(old);
+      // A visibility event can fire while MapLibre iterates its sources.
+      // Let that update finish before deleting the retired source.
+      queueMicrotask(() => removePreview(old));
     };
     const check = (e: { sourceId?: string }) => {
       if (current !== next) return done(); // superseded by a later click

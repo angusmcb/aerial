@@ -515,7 +515,7 @@ function pump(): void {
 }
 
 /** Warm these first (the images either side of the selected one in its
- * stack), ahead of the rest of the queue and beyond MAX_PREFETCH. */
+ * current view), ahead of the rest of the queue and beyond MAX_PREFETCH. */
 export function prefetchFirst(list: Footprint[]): void {
   const first = list.filter((f) => !done.has(key(f)) && !running.has(key(f))).map((f) => ({ key: key(f), f }));
   if (!first.length) return;

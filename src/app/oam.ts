@@ -1,4 +1,4 @@
-import { maxarTitle, withoutDates } from './title';
+import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 // OpenAerialMap data access: footprint properties, TiTiler URLs, STAC items,
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
@@ -195,7 +195,7 @@ export function displayTitle(f: Footprint): string {
   const maxar = f.collection === 'openaerialmap' && /^maxar\b/i.test(f.provider.trim())
     ? maxarTitle(f.title.trim(), f.sensor) : undefined;
   const title = maxar ?? withoutDates(sourceTitle(f));
-  return title.replace(/\p{L}/u, letter => letter.toUpperCase());
+  return titleCaseForDisplay(title);
 }
 
 function sourceTitle(f: Footprint): string {
