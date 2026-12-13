@@ -1,4 +1,4 @@
-import { nextZoom } from './nearby';
+import { nearbyZoom } from './nearby';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
 import './app.css';
@@ -153,13 +153,20 @@ let wideningFromEmpty = false;
 
 function refreshFromMap(): void {
   state.zoom = map.getZoom();
+  // Keep the previous list in place while the camera is in flight.
+  if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
   const { shown, total } = view.visibleFootprints();
   const unique = uniqueFootprints(shown);
   const { kept, hidden } = dedupe(unique);
-  state.visible = kept;
-  if (finding && !map.isMoving() && map.isSourceLoaded('footprints')) {
-    if (kept.length >= 2 || !widen()) stopFinding();
+  if (finding) {
+    // A user interruption must never trigger another automatic move.
+    if (kept.length < 2 && state.zoom > 0.01 && Math.abs(state.zoom - targetZoom!) < 0.01) {
+      moveOut(Math.max(0, state.zoom - 2.5));
+      return;
+    }
+    stopFinding();
   }
+  state.visible = kept;
   for (const f of kept) if (f.alsoIn) alsoInSeen.set(f.id, f.alsoIn);
   state.hidden = Math.max(0, total - unique.length);
   view.setDuplicates(hidden.map((f) => f.id));
@@ -190,7 +197,6 @@ async function select(f: Footprint | null, opts: { stack?: Footprint[]; zoom?: b
   stopFinding();
   const token = ++selectSeq;
   stopSpin();
-  if (f && document.body.dataset.panel === 'map') setPanel('split');
   const changed = (state.selected?.id ?? null) !== (f?.id ?? null);
   const urlMode = changed ? 'push' : 'replace';
   if (opts.stack) state.stack = opts.stack;
@@ -337,7 +343,7 @@ function renderFilters(): void {
     <select data-filter="platform" aria-label="Platform">${options(PLATFORMS, f.platform, 'All platforms')}</select>
     <select data-filter="date" aria-label="Capture date">${options(DATES, f.date, 'All dates')}</select>
     <select data-filter="resolution" aria-label="Resolution">${options(RESOLUTIONS, f.resolution, 'Any resolution')}</select>
-    ${activeFilterCount(f) ? '<button class="link" data-action="clear-filters">Clear</button>' : ''}`;
+    ${activeFilterCount(f) ? '<button class="link" data-action="clear-filters">Reset</button>' : ''}`;
   // The phone layout's toggle (app.css) says how many filters are on.
   const n = activeFilterCount(f);
   $('#filters-toggle').textContent = n ? `Filters (${n})` : 'Filters';
@@ -362,51 +368,67 @@ function card(f: Footprint): string {
 /** While footprint tiles for this view are still loading (first visit, or a
  * fast zoom out to tiles not fetched yet), "no imagery" would be wrong; the
  * 'sourcedata' handler refreshes once they're in. */
-const listLoading = () => !state.visible.length && (!footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
+const listLoading = () => !finding && !state.visible.length && (!footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
-// Each step waits for the actual filtered, deduplicated footprints. The
-// search index omits some tiny surveys, especially at high zoom.
+// Calculate the destination first so the camera can make one eased move.
 let finding = false;
+let targetZoom: number | null = null;
+let request = 0;
 let findTimer = 0;
 function stopFinding() {
+  request++;
   finding = false;
+  targetZoom = null;
   clearTimeout(findTimer);
 }
-function widen(): boolean {
-  const zoom = nextZoom(map.getZoom(), map.getMinZoom());
-  if (zoom === null) return false;
+function moveOut(zoom: number) {
+  targetZoom = zoom;
+  const duration = Math.min(1900, 650 + (map.getZoom() - zoom) * 145);
+  map.easeTo({ zoom, duration, easing: t => t * t * (3 - 2 * t) }, { nearby: true });
+}
+async function findNearby() {
+  stopSpin();
+  const id = ++request;
   finding = true;
-  clearTimeout(findTimer);
+  renderSidebar();
   findTimer = window.setTimeout(() => {
     stopFinding();
     renderSidebar();
-  }, 10000);
-  map.easeTo({ zoom, duration: 420 }, { nearby: true });
-  return true;
+  }, 18000);
+  const entries = await loadCatalogue().catch(() => []);
+  if (request !== id) return;
+  const skip = new Set(state.visible.flatMap(f => [f.id, ...(f.alsoIn ?? []).map(d => d.id)]));
+  const el = map.getContainer();
+  const current = map.getZoom();
+  const zoom = nearbyZoom(entries, state.filters, skip, map.getCenter(), el.clientWidth, el.clientHeight, current);
+  moveOut(zoom ?? Math.max(0, current - 3));
 }
 map.on('movestart', event => {
-  if (!('nearby' in event)) stopFinding();
+  if (finding && !('nearby' in event)) stopFinding();
 });
 let nearbyKey = '';
 function discovery() {
-  const limit = nextZoom(map.getZoom(), map.getMinZoom()) === null;
-  const key = JSON.stringify([limit, map.getCenter(), map.getZoom(), state.filters, state.visible[0]?.id, state.hidden]);
+  const limit = map.getZoom() < 0.01;
+  const key = JSON.stringify([limit, finding]);
   const existing = $('#content').querySelector<HTMLElement>('.discovery');
   if (existing && key === nearbyKey) return existing;
   nearbyKey = key;
   const box = document.createElement('section');
   box.className = 'discovery';
-  const hidden = state.hidden;
+  if (finding) {
+    box.innerHTML = '<div role="status">Looking nearby… <button class="link" data-action="cancel-nearby">Stop</button></div>';
+    return box;
+  }
   box.innerHTML = `
-    <strong>${state.visible.length ? 'Only one image in view' : hidden ? 'No matching imagery here' : 'No imagery in this view'}</strong>
-    ${hidden ? `<p>${hidden.toLocaleString()} hidden by filters. <button class="link" data-action="all-filters">Remove all filters</button></p>` : ''}
-    ${limit ? '<p>No more imagery in this direction. Rotate the globe or change your filters.</p>' :
-      '<div class="explore"><button data-action="nearby">Find nearby imagery</button></div>'}`;
+    ${limit ? '<p>Rotate the globe to explore another area.</p>' :
+      `<button class="link nearby" data-action="nearby">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.8"/><path d="M12.5 12.5 18 18M5.5 8h5"/>
+        </svg>Find nearby imagery</button>`}`;
   return box;
 }
 
 function renderList(): string {
-  if (finding) return '<div class="empty" role="status">Looking for nearby imagery… <button class="link" data-action="cancel-nearby">Stop</button></div>';
   if (!state.visible.length) {
     if (listLoading()) return '<div class="empty"><p>Loading imagery…</p></div>';
     return '';
@@ -549,7 +571,6 @@ let panelFor: string | null = null;
 let listScroll = 0;
 function renderSidebar(): void {
   const head = $('#list-head');
-  // On a phone the details panel takes the whole sidebar (see app.css).
   document.body.classList.toggle('has-details', !!state.selected);
   if (state.selected) {
     head.hidden = true;
@@ -573,12 +594,13 @@ function renderSidebar(): void {
     return;
   }
   lastDetails = '';
-  head.hidden = !state.visible.length;
-  // Truly empty, not loading: on a phone that brings the filters out (so a
-  // filter hiding everything can be undone), and loading must not, or they
-  // flash up for the first second and vanish when the list arrives.
-  document.body.classList.toggle('list-empty', !state.visible.length && !listLoading());
-  $('#count').textContent = `${state.visible.length.toLocaleString()} image${state.visible.length === 1 ? '' : 's'} in view`;
+  head.hidden = listLoading();
+  $('#sort').hidden = state.visible.length < 2;
+  const count = state.visible.length;
+  const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
+  const label = count ? `${count.toLocaleString()} image${count === 1 ? '' : 's'} in view` :
+    state.hidden ? 'No matching imagery' : 'No imagery in view';
+  $('#count').textContent = label + hidden;
   $<HTMLSelectElement>('#sort').value = state.sort;
   const content = $('#content');
   const html = renderList();
@@ -586,7 +608,7 @@ function renderSidebar(): void {
   else if (html) content.innerHTML = html;
   else if (!content.firstElementChild?.classList.contains('discovery')) content.replaceChildren();
   const old = content.querySelector('.discovery');
-  const next = !finding && state.visible.length <= 1 && !listLoading() ? discovery() : null;
+  const next = state.visible.length <= 1 && !listLoading() ? discovery() : null;
   if (old !== next) {
     old?.remove();
     if (next) content.append(next);
@@ -611,19 +633,11 @@ async function onAction(action: string): Promise<void> {
   const f = state.selected;
   switch (action) {
     case 'nearby':
-      stopSpin();
-      if (phone.matches && document.body.dataset.panel === 'list') setPanel('split');
-      widen();
-      renderSidebar();
-      return;
+      return findNearby();
     case 'cancel-nearby':
       stopFinding();
       map.stop();
       renderSidebar();
-      return;
-    case 'all-filters':
-      state.filters = { ...DEFAULT_FILTERS, resolution: '' };
-      applyFilters();
       return;
     case 'clear-filters':
       state.filters = { ...DEFAULT_FILTERS };
@@ -688,22 +702,6 @@ function applyFilters(): void {
 }
 
 const sidebar = $('#sidebar');
-const phone = matchMedia('(max-width: 720px)');
-function setPanel(size: string) {
-  document.body.dataset.panel = size;
-  for (const button of sidebar.querySelectorAll<HTMLButtonElement>('[data-size]')) {
-    button.setAttribute('aria-pressed', String(button.dataset.size === size));
-  }
-  map.resize();
-}
-for (const button of sidebar.querySelectorAll<HTMLButtonElement>('[data-size]')) {
-  button.onclick = () => setPanel(button.dataset.size!);
-}
-phone.addEventListener('change', () => setPanel('split'));
-$('#search').addEventListener('focusin', e => {
-  if (phone.matches && e.target instanceof HTMLInputElement) setPanel('list');
-});
-
 sidebar.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const action = el.closest<HTMLElement>('[data-action]')?.dataset.action;
@@ -753,12 +751,10 @@ document.addEventListener('keydown', (e) => {
 createSearch($('#search'), {
   filters: () => state.filters,
   openImage: (props) => {
-    if (phone.matches) setPanel('split');
     void select(fromTileProps(props), { stack: [], zoom: true });
   },
   goTo: ({ bbox, center, zoom, span }) => {
     stopFinding();
-    if (phone.matches) setPanel('split');
     stopSpin();
     if (state.selected) void select(null);
     if (span && center) {
@@ -789,7 +785,7 @@ view.ready.then(async () => {
   let lastZoom = map.getZoom();
   map.on('zoom', () => {
     const z = map.getZoom();
-    if (z < lastZoom - 0.05 && !state.visible.length && !state.selected && !wideningFromEmpty) {
+    if (!finding && z < lastZoom - 0.05 && !state.visible.length && !state.selected && !wideningFromEmpty) {
       wideningFromEmpty = true;
       renderSidebar();
     }
