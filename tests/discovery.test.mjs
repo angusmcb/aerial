@@ -8,7 +8,7 @@ const server = await createServer({
   configFile: false, plugins: [countryData()], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true },
 });
 after(() => server.close());
-const { displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, fmtBytes, fmtGsd, DEFAULT_FILTERS } =
+const { displaySub, displayTitle, fromTileProps, searchWords, searchHaystack, haystackHas, fmtBytes, fmtGsd, DEFAULT_FILTERS } =
   await server.ssrLoadModule('/src/app/oam.ts');
 const { continentIndex } = await server.ssrLoadModule('/src/app/continents.ts');
 const { nearbyZoom } = await server.ssrLoadModule('/src/app/nearby.ts');
@@ -154,4 +154,14 @@ test('bay shortcuts recover coastal strips without assigning the Peru scene to E
   assert.equal(countryAtCentre([-81.200795, 7.630887, -81.041074, 7.736081]), 'Panama');
   assert.equal(countryAtCentre([99.659797, -0.518658, 99.762139, 0.022681]), 'Indonesia');
   assert.equal(countryAtCentre([-80.739743, -3.626704, -80.396394, -3.384690]), undefined);
+});
+
+test('compact provider credits keep the original catalogue metadata', () => {
+  const planet = fromTileProps({ collection: 'planet-opendata', provider: 'Planet Labs PBC' });
+  assert.equal(displaySub(planet), 'Unknown date · Planet Labs');
+  assert.equal(planet.provider, 'Planet Labs PBC');
+  const vantor = fromTileProps({ collection: 'vantor-opendata', provider: 'Vantor',
+    title: 'Floods - [POST] Vantor WV03 Image B140001101440E10' });
+  assert.equal(displaySub(vantor), 'Unknown date · Vantor WV03');
+  assert.equal(displaySub({ ...planet, provider: 'Other PBC' }), 'Unknown date · Other PBC');
 });

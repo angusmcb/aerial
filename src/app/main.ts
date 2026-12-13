@@ -403,9 +403,11 @@ function card(f: Footprint): string {
     <div class="meta">
       <div class="title" title="${esc(f.title)}">${esc(displayTitle(f))}</div>
       <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
-      <div class="chips"><span class="chip gsd">${fmtGsd(f.gsd)}</span><span class="chip">${platformLabel(f.platform)}</span>${
-        f.collection !== 'openaerialmap' ? `<span class="chip">${esc(sourceLabel(f.collection))}</span>` : ''
-      }${problemChip(f)}</div>
+      <div class="chips">
+        <span class="chip gsd">${fmtGsd(f.gsd)}</span>
+        <span class="chip">${platformLabel(f.platform)}</span>
+        ${problemChip(f)}
+      </div>
     </div></li>`;
 }
 

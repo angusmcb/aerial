@@ -242,7 +242,7 @@ export function displaySub(f: Footprint): string {
 }
 /** The provider, unless the source name already says it ("Vantor" in "Vantor Open Data"). */
 export function providerLabel(f: Footprint): string {
-  const p = f.provider.trim();
+  const p = f.provider.trim().replace(/^Planet Labs,? PBC$/i, 'Planet Labs');
   if (!p || /^unknown provider$/i.test(p)) return '';
   return sourceLabel(f.collection).toLowerCase().includes(p.toLowerCase()) ? '' : p;
 }
