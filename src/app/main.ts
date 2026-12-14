@@ -153,7 +153,7 @@ function captureListView() {
     hidden: state.hidden,
   };
 }
-let returningToList = false;
+let holdListDuringMove = false;
 let listView: ReturnType<typeof captureListView> | null = null;
 
 function backToImages(): void {
@@ -164,8 +164,8 @@ function backToImages(): void {
     if (distance > 0.001 || map.getCenter().distanceTo(camera.center) > 0.01 ||
         map.getBearing() !== camera.bearing || map.getPitch() !== camera.pitch || map.getRoll() !== camera.roll) {
       // Keep the saved list in place while intermediate tiles arrive.
-      returningToList = true;
-      map.once('moveend', () => { returningToList = false; });
+      holdListDuringMove = true;
+      map.once('moveend', () => { holdListDuringMove = false; });
       // Interpolate the saved centre directly across the globe projection transition.
       map.easeTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
     }
@@ -182,7 +182,7 @@ let footprintsSeen = false;
 let wideningFromEmpty = false;
 
 function refreshFromMap(): void {
-  if (returningToList) return;
+  if (holdListDuringMove) return;
   state.zoom = map.getZoom();
   // On the way to the selected image: hold the list until the map lands.
   if (flyingToSelected) return renderSidebar();
@@ -715,9 +715,8 @@ function renderSidebar(): void {
   const count = state.visible.length;
   // Previous/next beside the count: through the list, in its order.
   const nav = imageNavigation(state.visible, state.selected?.id ?? '');
-  $('#step').hidden = count < 2;
-  $<HTMLButtonElement>('#prev-image').disabled = !nav.previous;
-  $<HTMLButtonElement>('#next-image').disabled = !nav.next;
+  $<HTMLButtonElement>('#prev-image').disabled = count < 2 || !nav.previous;
+  $<HTMLButtonElement>('#next-image').disabled = count < 2 || !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
   const label = !count ? (state.hidden ? 'No matching imagery' : 'No imagery in view') : nav.label;
   countLabel.textContent = label + hidden;
@@ -937,7 +936,7 @@ view.ready.then(async () => {
   let lastZoom = map.getZoom();
   map.on('zoom', () => {
     const z = map.getZoom();
-    if (!finding && z < lastZoom - 0.05 && !state.visible.length && !state.selected && !wideningFromEmpty) {
+    if (!holdListDuringMove && !finding && z < lastZoom - 0.05 && !state.visible.length && !state.selected && !wideningFromEmpty) {
       wideningFromEmpty = true;
       renderSidebar();
     }
@@ -1022,8 +1021,11 @@ function returnToGlobe() {
   const lng = map.getCenter().lng;
   const zoom = globeZoom();
   map.stop();
+  // Keep the sidebar steady while the globe's tiles replace the current view.
+  holdListDuringMove = true;
   globeButton.hidden = true;
   map.once('moveend', () => {
+    holdListDuringMove = false;
     globeButton.hidden = false;
     // Don't start spinning after an interrupted return.
     if (state.selected || Math.abs(map.getZoom() - zoom) > 0.001 ||

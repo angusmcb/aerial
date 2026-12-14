@@ -58,8 +58,7 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 .pinned-clear { position: absolute; top: 4px; right: 6px; width: 28px; height: 28px; border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
 .pinned-clear:hover { color: var(--fg); }
 /* Globe and image navigation at the right of the list header. */
-.image-nav, .step { display: inline-flex; align-items: center; gap: 2px; }
-.step[hidden] { display: none; }
+.image-nav { display: inline-flex; align-items: center; gap: 2px; }
 .image-nav button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 4px; background: #fff; color: var(--fg); cursor: pointer; }
 .image-nav svg { display: block; }
 .image-nav button:hover:not(:disabled) { background: var(--bg-soft); }
