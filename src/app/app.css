@@ -71,10 +71,10 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .meta { min-width: 0; }
 .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* One line: a chip that doesn't fit wraps out of sight whole, rather than
-   cut, and a chip arriving late (area, country) can't make the card taller. */
-.chips { display: flex; flex-wrap: wrap; gap: 0 4px; height: 18px; margin-top: 4px; overflow: hidden; }
-.chip { flex: none; white-space: nowrap; font-size: 11px; padding: 1px 6px; border-radius: 3px; background: var(--bg-soft); color: var(--muted); }
+/* A second line can fit below the first within the thumbnail's height. */
+.chips { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 1px 4px; height: 18px; margin-top: 1px; overflow: hidden; }
+.chips:has(.buildings) { height: 33px; }
+.chip { flex: none; white-space: nowrap; font-size: 11px; line-height: 13px; padding: 1px 6px; border-radius: 3px; background: var(--bg-soft); color: var(--muted); }
 .chip.gsd { background: #eef3fb; color: var(--blue); font-weight: 600; }
 .more { display: block; margin: 12px auto; padding: 6px 14px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
 
@@ -110,7 +110,6 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .map-chip[hidden] { display: none; }
 .map-chip:hover { background: #fff; }
 .map-chip .swatch { width: 11px; height: 11px; border-radius: 2px; border: 2px solid #ff1fd2; background: rgba(255, 31, 210, 0.18); box-sizing: border-box; }
-.map-chip .hint { color: var(--muted); }
 .map-chip svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
 .map-chip.off { color: var(--muted); }
 .map-chip.off .swatch { border-color: #c9c9c9; background: none; }

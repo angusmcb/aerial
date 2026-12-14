@@ -28,7 +28,7 @@ import {
 import * as items from './items';
 import { createSearch } from './search';
 import { loadCatalogue } from './catalogue';
-import { buildingsFor, type Buildings } from './buildings';
+import { buildingsFor, listedBuildingsFor, type Buildings } from './buildings';
 
 // Cards load their image only when scrolled into view, so a long list is
 // cheap; the next page is added as the end of the list comes into view.
@@ -319,6 +319,7 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
   view.setSelected(f, { bbox: state.selectedBbox ?? undefined, nodata });
   shownId = f.id;
   void buildings!.then((b) => {
+    showBuildingCount(f, b);
     if (token !== selectSeq) return;
     state.buildings = b;
     view.setBuildings(b?.pmtiles ?? null, state.showBuildings);
@@ -401,6 +402,7 @@ const PROBLEM_CHIP: Record<items.Problem, string> = { empty: 'No data', unreadab
 
 /** Countries found for images (see showCountry), kept for redrawing chips. */
 const countries = new Map<string, string>();
+const buildingCounts = new Map<string, number>();
 /** Natural Earth's names, shortened further for a card's one line of chips
  * (the full name is the chip's tooltip). */
 const SHORT_COUNTRY: Record<string, string> = {
@@ -411,21 +413,30 @@ const SHORT_COUNTRY: Record<string, string> = {
   'Papua New Guinea': 'PNG',
 };
 const shortCountry = (name: string) => SHORT_COUNTRY[name] ?? name.replace(/ and /g, ' & ');
+const buildingCountLabel = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'building' : 'buildings'}`;
 
-/** A card's chips: resolution, area (measured from the image's pixel mask;
- * until then its bounding box's, marked ≤), platform, any problem, country. One line that never wraps (app.css),
- * so a chip arriving late can't change the card's height. */
+/** The chips fit within the thumbnail height, including late arrivals. */
 function chipsHtml(f: Footprint): string {
   const a = items.areaOf(f);
   const p = items.problemOf(f);
   const country = countries.get(f.id);
+  const buildings = buildingCounts.get(`${f.collection}/${f.id}`);
   return [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
     a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${a.measured ? '' : '≤ '}${fmtArea(a.m2)}</span>` : '',
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     p ? `<span class="chip problem">${PROBLEM_CHIP[p]}</span>` : '',
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the image centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
+    buildings ? `<span class="chip buildings" title="Detected buildings">${buildingCountLabel(buildings)}</span>` : '',
   ].join('');
+}
+
+function showBuildingCount(f: Footprint, buildings: Buildings | null): void {
+  const count = buildings?.count;
+  const key = `${f.collection}/${f.id}`;
+  if (count == null || count <= 0 || buildingCounts.get(key) === count) return;
+  buildingCounts.set(key, count);
+  updateChips(f);
 }
 
 /** Redraw one image's chips in place (its card, and the pinned copy). */
@@ -555,6 +566,15 @@ function renderList(): string {
 // moves only add, remove or reorder nodes.
 const LIST = '__list__';
 const cardCache = new Map<string, HTMLLIElement>();
+const cardsToCheckForBuildings = new WeakMap<Element, Footprint>();
+const buildingsObserver = new IntersectionObserver((entries, observer) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    observer.unobserve(target);
+    const f = cardsToCheckForBuildings.get(target);
+    if (f) void listedBuildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
+  }
+}, { root: document.getElementById('content'), rootMargin: '200px 0px' });
 
 // Load boundaries only when the first list card has coordinates. The map
 // can keep drawing while the worker decodes and indexes the atlas.
@@ -591,6 +611,10 @@ function cardElement(f: Footprint): HTMLLIElement {
     cardCache.set(f.id, el);
     updateCountry(f);
     observeCleanImages(el);
+    if (!buildingCounts.has(`${f.collection}/${f.id}`)) {
+      cardsToCheckForBuildings.set(el, f);
+      buildingsObserver.observe(el);
+    }
   }
   return el;
 }
@@ -661,14 +685,17 @@ function reconcileList(content: HTMLElement): void {
   if (rest > 0) moreObserver.observe(slot);
   if (cardCache.size > 600) {
     const keep = new Set(list.map((f) => f.id));
-    for (const id of cardCache.keys()) if (!keep.has(id)) cardCache.delete(id);
+    for (const [id, el] of cardCache) {
+      if (keep.has(id)) continue;
+      buildingsObserver.unobserve(el);
+      cardCache.delete(id);
+    }
   }
 }
 
 // ---------- detected buildings: a chip on the map ----------
 // Shown only for images that have buildings (few, so far). It is the layer's
 // key (magenta swatch, count) and its switch, next to what it controls.
-const BUILDINGS_MIN_ZOOM = 12; // the archives start at z12
 const EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7c2 0 3.8.7 5.3 1.7M22 12s-3.6 7-10 7c-2 0-3.8-.7-5.3-1.7"/><path d="M3 3l18 18"/></svg>';
 function renderBuildingsChip(): void {
@@ -677,9 +704,8 @@ function renderBuildingsChip(): void {
   chip.hidden = !b;
   if (!b) return;
   const on = state.showBuildings;
-  const count = b.count != null ? `${b.count.toLocaleString()} building${b.count === 1 ? '' : 's'}` : 'Buildings';
-  const hint = on && map.getZoom() < BUILDINGS_MIN_ZOOM ? '<span class="hint">zoom in to see</span>' : '';
-  const html = `<span class="swatch"></span><span>${count}</span>${hint}${on ? EYE : EYE_OFF}`;
+  const count = b.count != null ? buildingCountLabel(b.count) : 'Buildings';
+  const html = `<span class="swatch"></span><span>${count}</span>${on ? EYE : EYE_OFF}`;
   if (chip.innerHTML !== html) chip.innerHTML = html;
   chip.classList.toggle('off', !on);
   chip.setAttribute('aria-pressed', String(on));
@@ -921,7 +947,6 @@ view.ready.then(async () => {
     }
     lastZoom = z;
   });
-  map.on('zoomend', renderBuildingsChip); // the "zoom in" hint
   map.on('moveend', () => {
     wideningFromEmpty = false;
     if (spinning) return; // spin() refreshes on its own schedule
