@@ -1,13 +1,13 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
-import { AttributionControl, Map as MlMap, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
+import { addProtocol, AttributionControl, Map as MlMap, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
 // blob, which also saves a request.
 import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
-import basemapStyle from 'virtual:basemap-style';
+import basemapStyle, { compactTiles } from 'virtual:basemap-style';
 import { cleaned } from './edges';
 import {
   FOOTPRINT_LAYER,
@@ -32,6 +32,22 @@ type Bbox = [number, number, number, number];
 // (Without its source-map comment, which from a blob can only 404.)
 setWorkerUrl(URL.createObjectURL(new Blob([maplibreWorkerCode.replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')], { type: 'text/javascript' })));
 
+// Low zoom tiles built with this page omit translations Positron never uses.
+// Keep the original URL available for old cached pages and partial deployments.
+addProtocol('aerial-basemap', async ({ url }, { signal }) => {
+  const original = url.slice('aerial-basemap://'.length);
+  try {
+    const response = await fetch(new URL(compactTiles[original], document.baseURI), { signal });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    const data = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+    return { data };
+  } catch {
+    signal.throwIfAborted();
+    const response = await fetch(original, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status} for ${original}`);
+    return { data: await response.arrayBuffer() };
+  }
+});
 
 export interface MapView {
   map: MlMap;
@@ -101,7 +117,12 @@ function shadeGlobe(map: MlMap): void {
 }
 
 export function createMapView(container: string, start: { center: [number, number]; zoom: number }): MapView {
-  const map = new MlMap({ container, style: basemapStyle, ...start, attributionControl: false });
+  const map = new MlMap({
+    container, style: basemapStyle, ...start, attributionControl: false,
+    transformRequest: (url, kind) => kind === 'Tile' && compactTiles[url] && typeof DecompressionStream !== 'undefined'
+      ? { url: `aerial-basemap://${url}` }
+      : { url },
+  });
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
   // added while an image is selected (most imagery is CC BY).

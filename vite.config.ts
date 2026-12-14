@@ -1,6 +1,9 @@
 import { countryData } from './country-data.mjs';
 import { defineConfig, type Plugin } from 'vite';
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { compactBasemapTile } from './scripts/compact-basemap.mjs';
 import { EDGE_TILES, FOOTPRINTS_PMTILES } from './src/app/oam';
 
 const shared = {
@@ -37,6 +40,7 @@ export default defineConfig(({ mode }) =>
 
 const OFM = 'https://tiles.openfreemap.org';
 const EDGE_ORIGIN = new URL(EDGE_TILES).origin;
+const COMPACT_BASEMAP_ASSET = /^basemap\/[\da-f]{20}\.bin$/;
 
 /**
  * OpenFreeMap's Positron style, fetched once per build (or dev server).
@@ -53,7 +57,7 @@ let basemap: Promise<StyleJson | null> | undefined;
 interface StyleJson {
   sprite?: string;
   glyphs?: string;
-  sources: Record<string, unknown>;
+  sources: Record<string, { tiles?: string[] }>;
   layers: { id: string; source?: string; layout?: Record<string, unknown> }[];
 }
 
@@ -122,13 +126,55 @@ function loadBasemap(warn: (m: string) => void): Promise<StyleJson | null> {
  */
 function basemapStyle(): Plugin {
   const id = 'virtual:basemap-style';
+  let building = false;
   return {
     name: 'basemap-style',
+    configResolved(config) {
+      building = config.command === 'build';
+    },
     resolveId: (s) => (s === id ? '\0' + id : undefined),
     async load(s) {
       if (s !== '\0' + id) return;
       const style = await loadBasemap((m) => this.warn(m));
-      return `export default ${JSON.stringify(style ?? `${OFM}/styles/positron`)};`;
+      const styleText = JSON.stringify(style ?? `${OFM}/styles/positron`);
+      const template = style?.sources.openmaptiles.tiles?.[0];
+      const compactTiles: Record<string, string> = {};
+      if (building && style && template) {
+        // Cover the default globe and the first zoom-in. Higher zooms
+        // continue to use the same OpenFreeMap version.
+        const urls = [];
+        for (let z = 0; z <= 3; z++) {
+          for (let x = 0; x < 2 ** z; x++) {
+            for (let y = 0; y < 2 ** z; y++) {
+              urls.push(template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y)));
+            }
+          }
+        }
+        const emitted = new Set<string>();
+        for (let i = 0; i < urls.length; i += 6) {
+          await Promise.all(urls.slice(i, i + 6).map(async (url) => {
+            try {
+              const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+              if (!response.ok) throw new Error(`HTTP ${response.status}`);
+              const bytes = new Uint8Array(await response.arrayBuffer());
+              const compact = gzipSync(compactBasemapTile(bytes, styleText));
+              const hash = createHash('sha256').update(compact).digest('hex').slice(0, 20);
+              // Serve the gzip stream as an opaque asset, so static hosts
+              // don't assign a Content-Encoding and decompress it for us.
+              const fileName = `basemap/${hash}.bin`;
+              if (!emitted.has(fileName)) {
+                this.emitFile({ type: 'asset', fileName, source: compact });
+                emitted.add(fileName);
+              }
+              compactTiles[url] = fileName;
+            } catch (error) {
+              this.warn(`using OpenFreeMap at runtime for ${url} (${error})`);
+            }
+          }));
+        }
+      }
+      const manifest = JSON.stringify(compactTiles, Object.keys(compactTiles).sort());
+      return `export default ${styleText}; export const compactTiles = ${manifest};`;
     },
   };
 }
@@ -211,7 +257,8 @@ function inlineIntoHtml(): Plugin {
       if (end < 0) throw new Error('inline: no </body>');
       const out = `${page.slice(0, end)}${scripts.join('')}\n  ${page.slice(end)}`;
       if (/(src|href)="\.\/assets\//.test(out)) throw new Error('inline: index.html still references assets/');
-      const left = Object.keys(bundle).filter((k) => k !== 'index.html' && !/^country\.worker-[\w-]+\.js$/.test(k));
+      const left = Object.keys(bundle).filter((k) => k !== 'index.html'
+        && !/^country\.worker-[\w-]+\.js$/.test(k) && !COMPACT_BASEMAP_ASSET.test(k));
       if (left.length) throw new Error(`inline: not inlined: ${left.join(', ')}`);
       html.source = out;
     },
