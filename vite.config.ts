@@ -224,7 +224,7 @@ for (const path of ${JSON.stringify(openingTiles)}[z]) {
 /**
  * At the top of the page, before the app's own 1.8 MB script has even been
  * parsed (meta charset stays first):
- * - start reading the footprint archive on S3 for the search index (the
+ * - start reading the footprint archive on S3 at low priority for the search index (the
  *   catalogue worker reads every z7 tile from it in a few batched range
  *   requests; the map itself gets footprint tiles from the edge Worker):
  *   its first 16 KiB (header and root directory, the range PMTiles reads
@@ -246,7 +246,7 @@ function earlyFetches(): Plugin {
       const js = `(function(){
 var u=navigator.userAgent,noStore=/Windows/.test(u)&&/Chrome|Chromium|Edg|OPR|Brave/.test(u);
 var R=window.footprintReads=[];
-function read(s,n){var p=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes="+s+"-"+(s+n-1)},cache:noStore?"no-store":"default"}).then(function(r){if(r.status!==206){if(r.body)r.body.cancel();return}var h=function(k){return r.headers.get(k)||void 0};return r.arrayBuffer().then(function(d){return{offset:s,data:d,etag:h("ETag"),cacheControl:h("Cache-Control"),expires:h("Expires")}})}).catch(function(){});R.push({offset:s,length:n,read:p});return p}
+function read(s,n){var p=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes="+s+"-"+(s+n-1)},cache:noStore?"no-store":"default",priority:"low"}).then(function(r){if(r.status!==206){if(r.body)r.body.cancel();return}var h=function(k){return r.headers.get(k)||void 0};return r.arrayBuffer().then(function(d){return{offset:s,data:d,etag:h("ETag"),cacheControl:h("Cache-Control"),expires:h("Expires")}})}).catch(function(){});R.push({offset:s,length:n,read:p});return p}
 read(0,16384).then(function(h){if(!h||h.data.byteLength<56)return;var v=new DataView(h.data),u=function(o){return v.getUint32(o+4,true)*4294967296+v.getUint32(o,true)},n=u(48);if(n)read(u(40),Math.min(n,32768))});
 function preconnect(href){var l=document.createElement("link");l.rel="preconnect";l.href=href;l.crossOrigin="anonymous";document.head.appendChild(l)}
 var p=new URLSearchParams(location.hash.slice(1));
