@@ -1022,7 +1022,9 @@ function returnToGlobe() {
   const lng = map.getCenter().lng;
   const zoom = globeZoom();
   map.stop();
+  globeButton.hidden = true;
   map.once('moveend', () => {
+    globeButton.hidden = false;
     // Don't start spinning after an interrupted return.
     if (state.selected || Math.abs(map.getZoom() - zoom) > 0.001 ||
         Math.abs(map.getCenter().lat - 5) > 0.001) return;

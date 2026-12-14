@@ -64,7 +64,7 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 .image-nav svg { display: block; }
 .image-nav button:hover:not(:disabled) { background: var(--bg-soft); }
 .image-nav button:disabled { opacity: 0.35; cursor: default; }
-body.on-globe .globe-control { display: none; }
+body.on-globe .globe-control, .image-nav button[hidden] { display: none; }
 img.failed { visibility: hidden; }
 /* A thumbnail waiting for its image (src is set once it's fetched, see
    edges.ts): drawn as nothing over its grey box, not Chrome's empty-image
