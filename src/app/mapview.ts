@@ -124,6 +124,10 @@ export function createMapView(container: string, start: { center: [number, numbe
       : { url },
   });
   map.addControl(new ScaleControl({ maxWidth: 72 }), 'bottom-left');
+  // The scale rounds to new distances several times during a camera zoom.
+  // Show the settled scale so those label and width changes don't flash.
+  map.on('zoomstart', () => map.getContainer().classList.add('zooming'));
+  map.on('zoomend', () => map.getContainer().classList.remove('zooming'));
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
   // added while an image is selected (most imagery is CC BY).

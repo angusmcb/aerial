@@ -113,30 +113,48 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .map-chip svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
 .map-chip.off { color: var(--muted); }
 .map-chip.off .swatch { border-color: #c9c9c9; background: none; }
-.map-chip.globe-control {
-  left: auto;
-  right: 10px;
-  min-height: 44px;
-  padding: 0 12px;
-  border-radius: 22px;
-  font-weight: 600;
+.globe-control {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
   touch-action: manipulation;
 }
-.globe-control svg { flex: none; width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.4; }
+.globe-control svg {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 94%);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 8%);
+}
+.globe-control:hover svg { background: #fff; }
 .globe-control:disabled { visibility: hidden; }
-.globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-#map .maplibregl-ctrl-bottom-right { bottom: 52px; }
+.globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: -5px; }
+#map .maplibregl-ctrl-bottom-right { bottom: 40px; }
 #buildings-chip { bottom: 34px; }
 #map .maplibregl-ctrl-scale {
-  border-color: #687480;
+  border-color: currentColor;
   border-width: 0 1px 1px;
-  background: rgb(255 255 255 / 80%);
+  background: none;
   color: #333e48;
+  filter: drop-shadow(0 0 1px #fff);
   line-height: 15px;
   padding: 0 2px;
   text-align: center;
   pointer-events: none;
+  transition: opacity 140ms ease-out;
 }
+#map.zooming .maplibregl-ctrl-scale { opacity: 0; transition: none; }
 .chip.problem { background: none; color: var(--muted); border: 1px solid var(--line); }
 .card:has(.chip.problem) { opacity: 0.55; }
 
@@ -183,5 +201,5 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
   body.on-globe .globe-intro { opacity: 1; visibility: visible; transition: opacity 400ms; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .layout, .globe-intro { transition: none; }
+  .layout, .globe-intro, #map .maplibregl-ctrl-scale { transition: none; }
 }
