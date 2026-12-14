@@ -188,8 +188,7 @@ function refreshFromMap(): void {
   if (flyingToSelected) return renderSidebar();
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
-  const { shown, total } = view.visibleFootprints();
-  const unique = uniqueFootprints(shown);
+  const unique = uniqueFootprints(view.visibleFootprints());
   const { kept, hidden } = dedupe(unique);
   if (finding) {
     // A user interruption must never trigger another automatic move.
@@ -200,7 +199,9 @@ function refreshFromMap(): void {
     stopFinding();
   }
   state.visible = sortFootprints(withSelected(kept));
-  state.hidden = Math.max(0, total - unique.length);
+  // Only short lists display a filtered-out count. The unfiltered query
+  // can be more expensive than the list query itself at globe zoom.
+  state.hidden = state.visible.length < 2 ? Math.max(0, view.countVisibleFootprints() - unique.length) : 0;
   view.setDuplicates(hidden.map((f) => f.id));
   renderSidebar();
   // Everything in view, list order first: a click anywhere should find its
@@ -790,8 +791,9 @@ function applyFilters(): void {
   view.setFilters(state.filters);
   renderFilters();
   writeUrl();
-  // Layer filters apply on the next render; query after it.
-  map.once('idle', refreshFromMap);
+  // Layer filters apply on the next render. During the spin the sidebar
+  // refresh checks for filter changes even while someone is reading it.
+  if (!spinning) map.once('idle', refreshFromMap);
   map.triggerRepaint();
 }
 
@@ -928,7 +930,7 @@ view.ready.then(async () => {
   map.on('sourcedata', (e) => {
     if (e.sourceId === 'footprints' && e.isSourceLoaded) {
       footprintsSeen = true;
-      scheduleRefresh();
+      if (!spinning) scheduleRefresh();
     }
   });
 
@@ -973,8 +975,8 @@ view.ready.then(async () => {
 
   await selectFromUrl(params, !params.has('lat'));
   writeUrl(); // drops lat/lon/z from older links
-  scheduleRefresh();
   if (!params.has('lat') && !params.has('item')) spin();
+  if (!spinning) scheduleRefresh();
 
   // Back and Forward (and hand-edited links) move between selections.
   window.addEventListener('popstate', () => {
@@ -1021,35 +1023,54 @@ function spin(): void {
   const listeners = new AbortController();
   const DEG_PER_SEC = 4;
   let last = performance.now();
-  let lastRefresh = 0;
   const zoom = map.getZoom();
+  let listFilters = state.filters;
+  let animation = 0;
+  let listTimer = 0;
+  let idleRefresh = 0;
   const frame = (now: number) => {
     if (!spinning) return;
     // Moved by something other than the spin (code, e.g. a host page; user
     // input stops it below): stop, rather than turn a zoomed-in view.
     if (map.getZoom() !== zoom) return stop();
     const c = map.getCenter();
-    map.jumpTo({ center: [c.lng - (DEG_PER_SEC * (now - last)) / 1000, c.lat] });
+    // Let the globe slow down through a stall instead of jumping to catch up.
+    const elapsed = Math.min(now - last, 50);
+    map.jumpTo({ center: [c.lng - DEG_PER_SEC * elapsed / 1000, c.lat] });
     last = now;
-    // The list follows the side of the globe in view, without rebuilding it
-    // every frame, and not while someone is reading it.
-    const reading = sidebar.matches(':hover') || $('#content').scrollTop > 0;
-    if (now - lastRefresh > 2000 && !reading) {
-      lastRefresh = now;
-      refreshFromMap();
-    }
-    requestAnimationFrame(frame);
+    animation = requestAnimationFrame(frame);
   };
-  requestAnimationFrame(frame);
+  const refreshList = () => {
+    // Querying footprints and reconciling cards can take more than a frame.
+    // Give the browser a chance to paint first, and keep the list steady
+    // while someone is reading it.
+    const refresh = () => {
+      idleRefresh = 0;
+      const reading = sidebar.matches(':hover') || sidebar.contains(document.activeElement) || $('#content').scrollTop > 0;
+      if (!reading || !state.visible.length || listFilters !== state.filters) {
+        refreshFromMap();
+        if (map.isSourceLoaded('footprints')) listFilters = state.filters;
+      }
+      listTimer = window.setTimeout(refreshList, 2000);
+    };
+    if ('requestIdleCallback' in window) idleRefresh = requestIdleCallback(refresh, { timeout: 1000 });
+    else refresh();
+  };
   const stop = () => {
     if (!spinning) return;
     spinning = false;
+    cancelAnimationFrame(animation);
+    clearTimeout(listTimer);
+    if (idleRefresh) cancelIdleCallback(idleRefresh);
     showGlobeIntro(false);
     listeners.abort();
     scheduleRefresh();
   };
   for (const type of ['mousedown', 'touchstart', 'wheel', 'keydown'] as const) map.getCanvasContainer().addEventListener(type, stop, { once: true, passive: true, signal: listeners.signal });
   stopSpin = stop;
+  clearTimeout(refreshTimer);
+  animation = requestAnimationFrame(frame);
+  listTimer = window.setTimeout(refreshList, 120);
 }
 let stopSpin: () => void = () => undefined;
 /** Leaving the globe: the spin stops and its intro fades. */

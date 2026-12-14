@@ -50,7 +50,8 @@ export interface MapView {
   setHover(id: string | null): void;
   setDuplicates(ids: string[]): void;
   addShape(f: Footprint, geometry: GeoJSON.Polygon): void;
-  visibleFootprints(): { shown: MapGeoJSONFeature[]; total: number };
+  visibleFootprints(): MapGeoJSONFeature[];
+  countVisibleFootprints(): number;
   /** exact: footprints containing the point; near: dots within a few px. */
   footprintsAt(point: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] };
   previewLoaded(): boolean;
@@ -478,10 +479,12 @@ export function createMapView(container: string, start: { center: [number, numbe
     dupIds = next;
   }
 
-  function visibleFootprints(): { shown: MapGeoJSONFeature[]; total: number } {
-    const shown = map.queryRenderedFeatures({ layers: ['fp-fill'] });
-    const all = new Set(map.queryRenderedFeatures({ layers: ['fp-all'] }).map((f) => f.properties._id));
-    return { shown, total: all.size };
+  function visibleFootprints(): MapGeoJSONFeature[] {
+    return map.queryRenderedFeatures({ layers: ['fp-fill'] });
+  }
+
+  function countVisibleFootprints(): number {
+    return new Set(map.queryRenderedFeatures({ layers: ['fp-all'] }).map((f) => f.properties._id)).size;
   }
 
   function footprintsAt([x, y]: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] } {
@@ -590,6 +593,7 @@ export function createMapView(container: string, start: { center: [number, numbe
     setDuplicates,
     addShape,
     visibleFootprints,
+    countVisibleFootprints,
     footprintsAt,
     previewLoaded: () => !current || loaded(current),
     setBuildings,
