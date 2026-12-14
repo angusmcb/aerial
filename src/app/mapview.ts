@@ -1,6 +1,6 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
-import { addProtocol, AttributionControl, Map as MlMap, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
+import { addProtocol, AttributionControl, Map as MlMap, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
@@ -123,6 +123,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       ? { url: `aerial-basemap://${url}` }
       : { url },
   });
+  map.addControl(new ScaleControl({ maxWidth: 72 }), 'bottom-left');
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
   // added while an image is selected (most imagery is CC BY).

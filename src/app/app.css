@@ -105,7 +105,7 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 
 /* Images whose file is empty or unreadable (see items.ts, "broken files"). */
 /* Broken files: quiet, so they recede rather than draw the eye. */
-/* Detected-buildings chip, bottom left of the map (credits are bottom right). */
+/* Map buttons, between the scale bar and credits. */
 .map-chip { position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 5px 10px 5px 8px; border: 0; border-radius: 16px; background: rgba(255, 255, 255, 0.94); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
 .map-chip[hidden] { display: none; }
 .map-chip:hover { background: #fff; }
@@ -113,6 +113,30 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .map-chip svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
 .map-chip.off { color: var(--muted); }
 .map-chip.off .swatch { border-color: #c9c9c9; background: none; }
+.map-chip.globe-control {
+  left: auto;
+  right: 10px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 22px;
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.globe-control svg { flex: none; width: 18px; height: 18px; stroke: currentColor; stroke-width: 1.4; }
+.globe-control:disabled { visibility: hidden; }
+.globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+#map .maplibregl-ctrl-bottom-right { bottom: 52px; }
+#buildings-chip { bottom: 34px; }
+#map .maplibregl-ctrl-scale {
+  border-color: #687480;
+  border-width: 0 1px 1px;
+  background: rgb(255 255 255 / 80%);
+  color: #333e48;
+  line-height: 15px;
+  padding: 0 2px;
+  text-align: center;
+  pointer-events: none;
+}
 .chip.problem { background: none; color: var(--muted); border: 1px solid var(--line); }
 .card:has(.chip.problem) { opacity: 0.55; }
 

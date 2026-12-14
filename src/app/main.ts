@@ -528,9 +528,9 @@ map.on('movestart', event => {
 });
 let nearbyKey = '';
 function discovery() {
+  if (!finding && state.visible.length > 1) return null;
   const limit = map.getZoom() < 0.01;
-  const nearby = state.visible.length <= 1;
-  const key = JSON.stringify([limit, finding, nearby]);
+  const key = JSON.stringify([limit, finding]);
   const existing = $('#content').querySelector<HTMLElement>('.discovery');
   if (existing && key === nearbyKey) return existing;
   nearbyKey = key;
@@ -541,15 +541,11 @@ function discovery() {
     return box;
   }
   box.innerHTML = `
-    ${!nearby ? '' : limit ? '<p>Rotate the globe to explore another area.</p>' :
+    ${limit ? '<p>Rotate the globe to explore another area.</p>' :
       `<button class="link nearby" data-action="nearby">
         <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.8"/><path d="M12.5 12.5 18 18M5.5 8h5"/>
-        </svg>Find nearby imagery</button>`}
-    <button class="link nearby" data-action="globe">
-      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-        <circle cx="10" cy="10" r="8"/><ellipse cx="10" cy="10" rx="3.6" ry="8"/><path d="M2 10h16"/>
-      </svg>Return to globe</button>`;
+        </svg>Find nearby imagery</button>`}`;
   return box;
 }
 
@@ -780,9 +776,6 @@ function renderPinned(): void {
 // ---------- actions ----------
 async function onAction(action: string): Promise<void> {
   switch (action) {
-    case 'globe':
-      returnToGlobe();
-      return;
     case 'nearby':
       return findNearby();
     case 'cancel-nearby':
@@ -924,8 +917,11 @@ const resetSearch = createSearch($('#search'), {
 
 // The map's first complete drawing, footprints included.
 const firstDrawn = new Promise<void>((resolve) => map.once('load', () => resolve()));
+const globeButton = $<HTMLButtonElement>('#return-to-globe');
+globeButton.addEventListener('click', returnToGlobe);
 
 view.ready.then(async () => {
+  globeButton.disabled = false;
   // The search index is 2.9 MB from the footprints' host: fetch it shortly
   // after the map's first tiles (not before: it would hold them up), so a
   // first search doesn't wait for it. (Not on 'idle': the spinning globe
@@ -1033,7 +1029,7 @@ function returnToGlobe() {
     refreshFromMap();
     spin();
   });
-  map.easeTo({ center: [lng, 5], bearing: 0, pitch: 0, zoom, duration: 1500 });
+  map.easeTo({ center: [lng, 5], bearing: 0, pitch: 0, roll: 0, zoom, duration: 1500 });
 }
 
 // ---------- globe spin ----------
