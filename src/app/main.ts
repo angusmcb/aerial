@@ -423,7 +423,7 @@ function chipsHtml(f: Footprint): string {
   const buildings = buildingCounts.get(`${f.collection}/${f.id}`);
   return [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
-    a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${a.measured ? '' : '≤ '}${fmtArea(a.m2)}</span>` : '',
+    a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${fmtArea(a.m2)}</span>` : '',
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     p ? `<span class="chip problem">${PROBLEM_CHIP[p]}</span>` : '',
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the image centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
