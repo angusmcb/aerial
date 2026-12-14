@@ -1,19 +1,18 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
-import { AttributionControl, Map as MlMap, addProtocol, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
+import { AttributionControl, Map as MlMap, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
 // blob, which also saves a request.
 import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
-import { PMTiles, Protocol } from 'pmtiles';
-import { PrefetchedSource, pageReads } from './earlyreads';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
 import basemapStyle from 'virtual:basemap-style';
 import { cleaned } from './edges';
 import {
   FOOTPRINT_LAYER,
-  FOOTPRINTS_PMTILES,
+  FOOTPRINT_MAX_ZOOM,
+  FOOTPRINT_TILES,
   PREVIEW_MIN_ZOOM,
   footprintFilter,
   nativeZoom,
@@ -33,12 +32,6 @@ type Bbox = [number, number, number, number];
 // (Without its source-map comment, which from a blob can only 404.)
 setWorkerUrl(URL.createObjectURL(new Blob([maplibreWorkerCode.replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')], { type: 'text/javascript' })));
 
-const protocol = new Protocol();
-// Its first reads were started by the page itself (see earlyreads.ts).
-const footprintArchive = new PMTiles(new PrefetchedSource(FOOTPRINTS_PMTILES, pageReads()));
-protocol.add(footprintArchive);
-void footprintArchive.getHeader().catch(() => undefined); // start now (it may already be on its way)
-addProtocol('pmtiles', protocol.tile);
 
 export interface MapView {
   map: MlMap;
@@ -55,8 +48,8 @@ export interface MapView {
   /** exact: footprints containing the point; near: dots within a few px. */
   footprintsAt(point: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] };
   previewLoaded(): boolean;
-  /** Detected buildings over the selected image (a PMTiles URL), or none. */
-  setBuildings(pmtiles: string | null, visible: boolean): void;
+  /** Detected buildings over the selected image (a TileJSON URL), or none. */
+  setBuildings(tilejson: string | null, visible: boolean): void;
 }
 
 // The regular weight, drawn from the system font when the build inlined the
@@ -219,7 +212,12 @@ export function createMapView(container: string, start: { center: [number, numbe
     map.once('style.load', () => {
       map.addSource('footprints', {
         type: 'vector',
-        url: `pmtiles://${FOOTPRINTS_PMTILES}`,
+        // Straight to the tile URL (no TileJSON request first). From the
+        // edge Worker: one HTTP/2 connection and Cloudflare's cache, rather
+        // than range reads of the archive on S3 (HTTP/1.1, six connections).
+        tiles: [FOOTPRINT_TILES],
+        minzoom: 0,
+        maxzoom: FOOTPRINT_MAX_ZOOM,
         attribution: 'Footprints: <a href="https://openaerialmap.org" target="_blank" rel="noopener">OpenAerialMap</a>',
         promoteId: { [FOOTPRINT_LAYER]: '_id' },
       });
@@ -378,14 +376,14 @@ export function createMapView(container: string, start: { center: [number, numbe
   function raiseBuildings(): void {
     for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.moveLayer(id, firstSymbol());
   }
-  function setBuildings(pmtiles: string | null, visible: boolean): void {
-    if (pmtiles !== buildingsUrl) {
+  function setBuildings(tilejson: string | null, visible: boolean): void {
+    if (tilejson !== buildingsUrl) {
       for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.removeLayer(id);
       if (map.getSource('bld')) map.removeSource('bld');
-      buildingsUrl = pmtiles;
-      if (pmtiles) {
-        // The archive's own z12-16; MapLibre overzooms past 16.
-        map.addSource('bld', { type: 'vector', url: `pmtiles://${pmtiles}` });
+      buildingsUrl = tilejson;
+      if (tilejson) {
+        // The TileJSON gives the archive's own zooms; MapLibre overzooms past its last.
+        map.addSource('bld', { type: 'vector', url: tilejson });
         const src = { source: 'bld', 'source-layer': 'buildings' } as const;
         map.addLayer({ id: 'bld-fill', type: 'fill', ...src, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
         map.addLayer(

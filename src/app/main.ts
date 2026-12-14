@@ -322,7 +322,7 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
     showBuildingCount(f, b);
     if (token !== selectSeq) return;
     state.buildings = b;
-    view.setBuildings(b?.pmtiles ?? null, state.showBuildings);
+    view.setBuildings(b?.tilejson ?? null, state.showBuildings);
     renderBuildingsChip();
   });
   preloadNeighbours(f);
@@ -859,7 +859,7 @@ sidebar.addEventListener('mouseover', (e) => view.setHover((e.target as HTMLElem
 sidebar.addEventListener('mouseleave', () => view.setHover(null));
 $('#buildings-chip').addEventListener('click', () => {
   state.showBuildings = !state.showBuildings;
-  view.setBuildings(state.buildings?.pmtiles ?? null, state.showBuildings);
+  view.setBuildings(state.buildings?.tilejson ?? null, state.showBuildings);
   renderBuildingsChip();
 });
 $('#filters-toggle').addEventListener('click', () => {

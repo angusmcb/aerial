@@ -5,6 +5,11 @@ import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { STAC_URL, TITILER_URL } from '../stac';
 
 export const FOOTPRINTS_PMTILES = 'https://s3.amazonaws.com/oin-hotosm-prod/global-data.pmtiles';
+/** Edge tiles (tiles-worker): z/x/y tiles from PMTiles archives, cached by Cloudflare. */
+export const EDGE_TILES = 'https://edge.angusmcb.com/tiles';
+/** The footprint archive's tiles, as served from the edge (archive z0-13). */
+export const FOOTPRINT_TILES = `${EDGE_TILES}/oam-footprints/{z}/{x}/{y}.mvt`;
+export const FOOTPRINT_MAX_ZOOM = 13;
 export const FOOTPRINT_LAYER = 'globalcoverage';
 /** Full-resolution TiTiler tiles start here; below it the 512 px placeholder stands in. */
 export const PREVIEW_MIN_ZOOM = 10;

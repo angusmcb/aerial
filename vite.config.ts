@@ -1,7 +1,7 @@
 import { countryData } from './country-data.mjs';
 import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
-import { FOOTPRINTS_PMTILES } from './src/app/oam';
+import { EDGE_TILES, FOOTPRINTS_PMTILES } from './src/app/oam';
 
 const shared = {
   // Relative asset URLs: the site is served from a sub-path
@@ -36,6 +36,7 @@ export default defineConfig(({ mode }) =>
 );
 
 const OFM = 'https://tiles.openfreemap.org';
+const EDGE_ORIGIN = new URL(EDGE_TILES).origin;
 
 /**
  * OpenFreeMap's Positron style, fetched once per build (or dev server).
@@ -135,18 +136,19 @@ function basemapStyle(): Plugin {
 /**
  * At the top of the page, before the app's own 1.8 MB script has even been
  * parsed (meta charset stays first):
- * - start reading the footprint archive, the first thing the map and list
- *   wait for: its first 16 KiB (header and root directory, the range PMTiles
- *   reads first) and, the moment that arrives, the start of its leaf
- *   directories. The first leaf holds zooms 0-7, every opening view; it sits
- *   near the end of the file at an offset that changes with each rebuild,
- *   so only the header can say where. Reading it here rather than when the
- *   map first asks saves the wait for the app to load and request it.
- *   earlyreads.ts hands both to PMTiles (window.footprintReads). Like
+ * - start reading the footprint archive on S3 for the search index (the
+ *   catalogue worker reads every z7 tile from it in a few batched range
+ *   requests; the map itself gets footprint tiles from the edge Worker):
+ *   its first 16 KiB (header and root directory, the range PMTiles reads
+ *   first) and, the moment that arrives, the start of its leaf directories.
+ *   The first leaf holds zooms 0-7; it sits near the end of the file at an
+ *   offset that changes with each rebuild, so only the header can say where.
+ *   earlyreads.ts hands both to the worker (window.footprintReads). Like
  *   PMTiles, uncached in Chromium on Windows (its cached range responses are
  *   unreliable there).
- * - open connections to the tile hosts; to TiTiler and the STAC API only
- *   when the link opens an image (otherwise they're first used later).
+ * - open connections to the tile hosts (the edge Worker, for footprints and
+ *   buildings, and the basemap); to TiTiler and the STAC API only when the
+ *   link opens an image (otherwise they're first used later).
  */
 function earlyFetches(): Plugin {
   return {
@@ -158,7 +160,7 @@ var R=window.footprintReads=[];
 function read(s,n){var p=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes="+s+"-"+(s+n-1)},cache:noStore?"no-store":"default"}).then(function(r){if(r.status!==206){if(r.body)r.body.cancel();return}var h=function(k){return r.headers.get(k)||void 0};return r.arrayBuffer().then(function(d){return{offset:s,data:d,etag:h("ETag"),cacheControl:h("Cache-Control"),expires:h("Expires")}})}).catch(function(){});R.push({offset:s,length:n,read:p});return p}
 read(0,16384).then(function(h){if(!h||h.data.byteLength<56)return;var v=new DataView(h.data),u=function(o){return v.getUint32(o+4,true)*4294967296+v.getUint32(o,true)},n=u(48);if(n)read(u(40),Math.min(n,32768))});
 function link(rel,href,as){var l=document.createElement("link");l.rel=rel;l.href=href;l.crossOrigin="anonymous";if(as)l.as=as;document.head.appendChild(l)}
-link("preconnect","${OFM}");
+link("preconnect","${EDGE_ORIGIN}");link("preconnect","${OFM}");
 if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.org");link("preconnect","https://api.imagery.hotosm.org")}
 })()`;
       return [

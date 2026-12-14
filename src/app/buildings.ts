@@ -1,14 +1,26 @@
 // Buildings detected in the imagery: a STAC catalogue with one item per
 // source image, at collections/{collection}/items/{item_id}.json using the
 // source's own IDs, each with a PMTiles asset (layer "buildings", z12-16).
-// Items with zero detections have no PMTiles asset.
-import type { Footprint } from './oam';
+// Items with zero detections have no PMTiles asset. The map reads the
+// archive's tiles from the edge Worker (EDGE_TILES), which serves the same
+// bucket as z/x/y tiles, rather than the PMTiles file itself.
+import { EDGE_TILES, type Footprint } from './oam';
 
 const BASE = 'https://buildings.angusmcb.com';
 
 export interface Buildings {
-  pmtiles: string;
+  /** TileJSON for the archive's tiles at the edge. */
+  tilejson: string;
   count: number | null;
+}
+
+/**
+ * The edge TileJSON for a buildings archive URL, or null if the URL isn't of
+ * the form the edge serves (collections/{c}/items/{id}/{version}/buildings.pmtiles).
+ */
+export function edgeTileJson(href: string): string | null {
+  const m = /^https:\/\/buildings\.angusmcb\.com\/stac\/collections\/([\w.-]+)\/items\/([\w.-]+)\/([\w.-]+)\/buildings\.pmtiles$/.exec(href);
+  return m ? `${EDGE_TILES}/buildings/${m[1]}/${m[2]}/${m[3]}.json` : null;
 }
 
 const cache = new Map<string, Promise<Buildings | null>>();
@@ -52,9 +64,10 @@ export function buildingsFor(f: Footprint): Promise<Buildings | null> {
       })
       .then((item) => {
         const href = item?.assets?.pmtiles?.href;
-        if (!href) return null;
+        const tilejson = typeof href === 'string' ? edgeTileJson(href) : null;
+        if (!tilejson) return null;
         const count = item.properties?.['buildings:count'];
-        return { pmtiles: href, count: typeof count === 'number' ? count : null };
+        return { tilejson, count: typeof count === 'number' ? count : null };
       })
       .catch(() => {
         cache.delete(key); // a network failure: try again next time

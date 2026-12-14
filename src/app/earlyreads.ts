@@ -1,6 +1,7 @@
 // Reads of the footprint archive started before the app's script runs (by
 // the page's inline script, see earlyFetches in vite.config.ts), handed to
-// PMTiles in place of its own requests for the same bytes.
+// the catalogue worker's PMTiles reader in place of its own requests for the
+// same bytes. (The map reads footprint tiles from the edge Worker instead.)
 import { EtagMismatch, type RangeResponse, type Source } from 'pmtiles';
 
 export interface EarlyRead {
