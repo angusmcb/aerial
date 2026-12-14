@@ -86,6 +86,7 @@ Pushing to `main` builds the site with GitHub Actions (`.github/workflows/pages.
 - **The basemap style** is fetched from OpenFreeMap at build time and inlined, with its vector source pointing straight at the planet tiles. That skips the style request and the TileJSON request that otherwise come before the first basemap tile.
   - The build serves compact copies of the z0–3 tiles from the site's own origin. It strips unused place-name translations, keeps the geometry and displayed names, and gzip-compresses each tile. Higher zooms and any unavailable compact tiles load from OpenFreeMap.
   - Before the app starts, the page measures the map pane and preloads up to four compact tiles nearest the default globe center. Image links and links to a specific map position skip this step.
+  - At zoom 3 the map warms a connection to OpenFreeMap ahead of its first remote tiles at zoom 4.
   - It names the planet version current at build time, not `planet/latest`. Tiles are cached for 10 years, so with a fixed URL a returning visitor could see tiles from two versions side by side.
   - OpenFreeMap serves current data for versions it has dropped, so the pinned URL never breaks, but the same mixing could start once it has moved on. The Pages workflow therefore rebuilds weekly (Mondays). GitHub pauses scheduled workflows after 60 days without commits, so after a quiet spell run it by hand from the Actions tab.
   - If OpenFreeMap can't be reached during a build, the page fetches the style at runtime instead.

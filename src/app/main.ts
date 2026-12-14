@@ -946,11 +946,28 @@ view.ready.then(async () => {
     if (spinning) return; // spin() refreshes on its own schedule
     scheduleRefresh();
   });
+  let firstFootprintRefreshDone = false;
+  let firstFootprintRefreshPending = false;
   map.on('sourcedata', (e) => {
-    if (e.sourceId === 'footprints' && e.isSourceLoaded) {
-      footprintsSeen = true;
-      if (!spinning) scheduleRefresh();
+    if (e.sourceId !== 'footprints') return;
+    if (e.isSourceLoaded) footprintsSeen = true;
+    if (state.visible.length) firstFootprintRefreshDone = true;
+    if (!firstFootprintRefreshDone && e.tile) {
+      if (firstFootprintRefreshPending) return;
+      firstFootprintRefreshPending = true;
+      // The list queries rendered features. Batch incoming tiles into the
+      // next map frame, without waiting for the globe's idle refresh timer.
+      map.once('render', () => {
+        firstFootprintRefreshPending = false;
+        if (!state.visible.length) {
+          clearTimeout(refreshTimer);
+          refreshFromMap();
+        }
+        firstFootprintRefreshDone = state.visible.length > 0 || map.isSourceLoaded('footprints');
+      });
+      return;
     }
+    if (e.isSourceLoaded && !spinning) scheduleRefresh();
   });
 
   /** Images under a point in click order: the selected one first if there,

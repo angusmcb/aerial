@@ -135,6 +135,24 @@ export function createMapView(container: string, start: { center: [number, numbe
     updateScaleVisibility();
     mapElement.classList.remove('zooming');
   });
+  const compactTileUrl = Object.keys(compactTiles)[0];
+  if (compactTileUrl && typeof DecompressionStream !== 'undefined') {
+    const origin = new URL(compactTileUrl).origin;
+    const preconnectBasemap = () => {
+      // Compact tiles cover z0–3. Warm the remote host one level before
+      // MapLibre starts asking for its tiles.
+      if (map.getZoom() < 3) return;
+      map.off('zoom', preconnectBasemap);
+      if (document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) return;
+      const link = document.createElement('link');
+      link.rel = 'preconnect';
+      link.crossOrigin = 'anonymous';
+      link.href = origin;
+      document.head.appendChild(link);
+    };
+    map.on('zoom', preconnectBasemap);
+    preconnectBasemap();
+  }
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
   // added while an image is selected (most imagery is CC BY).
