@@ -710,8 +710,8 @@ function renderBuildingsChip(): void {
 
 
 function renderSidebar(): void {
-  const head = $('#list-head');
-  head.hidden = listLoading();
+  const countLabel = $('#count');
+  countLabel.hidden = listLoading();
   const count = state.visible.length;
   // Previous/next beside the count: through the list, in its order.
   const nav = imageNavigation(state.visible, state.selected?.id ?? '');
@@ -720,7 +720,7 @@ function renderSidebar(): void {
   $<HTMLButtonElement>('#next-image').disabled = !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
   const label = !count ? (state.hidden ? 'No matching imagery' : 'No imagery in view') : nav.label;
-  $('#count').textContent = label + hidden;
+  countLabel.textContent = label + hidden;
   const content = $('#content');
   const html = renderList();
   if (html === LIST) reconcileList(content);
@@ -921,7 +921,7 @@ const globeButton = $<HTMLButtonElement>('#return-to-globe');
 globeButton.addEventListener('click', returnToGlobe);
 
 view.ready.then(async () => {
-  globeButton.disabled = false;
+  $('#list-head').hidden = false;
   // The search index is 2.9 MB from the footprints' host: fetch it shortly
   // after the map's first tiles (not before: it would hold them up), so a
   // first search doesn't wait for it. (Not on 'idle': the spinning globe

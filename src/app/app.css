@@ -35,7 +35,9 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 
 .list-head { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); }
 .list-head[hidden] { display: none; }
-.list-tools { display: flex; align-items: center; gap: 10px; }
+.list-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.globe-control { min-height: 26px; font-size: 12px; white-space: nowrap; touch-action: manipulation; }
+.globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 #filters-toggle { display: none; }
 /* MapLibre's (i) credits button: light grey rather than black. */
 .maplibregl-ctrl-attrib-button { opacity: 0.35; }
@@ -105,7 +107,7 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 
 /* Images whose file is empty or unreadable (see items.ts, "broken files"). */
 /* Broken files: quiet, so they recede rather than draw the eye. */
-/* Map buttons, between the scale bar and credits. */
+/* Detected-buildings toggle above the scale bar. */
 .map-chip { position: absolute; left: 10px; bottom: 10px; z-index: 2; display: flex; align-items: center; gap: 7px; padding: 5px 10px 5px 8px; border: 0; border-radius: 16px; background: rgba(255, 255, 255, 0.94); color: var(--fg); font: inherit; font-size: 12.5px; cursor: pointer; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
 .map-chip[hidden] { display: none; }
 .map-chip:hover { background: #fff; }
@@ -113,34 +115,6 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .map-chip svg { width: 15px; height: 15px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
 .map-chip.off { color: var(--muted); }
 .map-chip.off .swatch { border-color: #c9c9c9; background: none; }
-.globe-control {
-  position: absolute;
-  right: 3px;
-  bottom: 3px;
-  z-index: 2;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: none;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.globe-control svg {
-  width: 30px;
-  height: 30px;
-  padding: 6px;
-  border-radius: 50%;
-  background: rgb(255 255 255 / 94%);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 8%);
-}
-.globe-control:hover svg { background: #fff; }
-.globe-control:disabled { visibility: hidden; }
-.globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: -5px; }
-#map .maplibregl-ctrl-bottom-right { bottom: 40px; }
 #buildings-chip { bottom: 34px; }
 #map .maplibregl-ctrl-scale {
   border-color: currentColor;
@@ -188,7 +162,8 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
   .step button { width: 36px; height: 36px; } /* finger-sized */
   .search-box input { font-size: 16px; }
   .search .search-results { max-height: calc(48dvh - 64px - env(safe-area-inset-bottom)); }
-  .list-head { flex-wrap: wrap; gap: 4px; }
+  .list-head { flex-wrap: wrap; gap: 4px; padding-block: 4px; }
+  .globe-control { min-height: 44px; }
   .filters { max-height: 24dvh; overflow-y: auto; padding: 6px 12px; }
   /* The intro moves onto the globe's empty sky, where the list loses nothing. */
   .intro { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; } /* still read out */
