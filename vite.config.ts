@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { compactBasemapTile } from './scripts/compact-basemap.mjs';
 import { EDGE_TILES, FOOTPRINTS_PMTILES } from './src/app/oam';
+import { globeZoomForSize } from './src/app/zoom';
+import { STAC_URL, TITILER_URL } from './src/stac';
 
 const shared = {
   // Relative asset URLs: the site is served from a sub-path
@@ -41,6 +43,14 @@ export default defineConfig(({ mode }) =>
 const OFM = 'https://tiles.openfreemap.org';
 const EDGE_ORIGIN = new URL(EDGE_TILES).origin;
 const COMPACT_BASEMAP_ASSET = /^basemap\/[\da-f]{20}\.bin$/;
+// The first tiles MapLibre selects around Aerial's default center (46° E,
+// 5° N), in request order at each zoom. Limit the preload to four requests.
+const OPENING_TILES = [
+  [[0, 0]],
+  [[1, 0], [1, 1], [0, 0], [0, 1]],
+  [[2, 1], [2, 2], [3, 1], [1, 1]],
+  [[5, 3], [4, 3], [5, 4], [4, 4]],
+];
 
 /**
  * OpenFreeMap's Positron style, fetched once per build (or dev server).
@@ -127,6 +137,7 @@ function loadBasemap(warn: (m: string) => void): Promise<StyleJson | null> {
 function basemapStyle(): Plugin {
   const id = 'virtual:basemap-style';
   let building = false;
+  let openingTiles: string[][] = [];
   return {
     name: 'basemap-style',
     configResolved(config) {
@@ -140,13 +151,15 @@ function basemapStyle(): Plugin {
       const template = style?.sources.openmaptiles.tiles?.[0];
       const compactTiles: Record<string, string> = {};
       if (building && style && template) {
+        const tileUrl = (z: number, x: number, y: number) =>
+          template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
         // Cover the default globe and the first zoom-in. Higher zooms
         // continue to use the same OpenFreeMap version.
         const urls = [];
         for (let z = 0; z <= 3; z++) {
           for (let x = 0; x < 2 ** z; x++) {
             for (let y = 0; y < 2 ** z; y++) {
-              urls.push(template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y)));
+              urls.push(tileUrl(z, x, y));
             }
           }
         }
@@ -172,9 +185,38 @@ function basemapStyle(): Plugin {
             }
           }));
         }
+        openingTiles = OPENING_TILES.map((coords, z) => coords.map(([x, y]) => compactTiles[tileUrl(z, x, y)]).filter(Boolean));
       }
       const manifest = JSON.stringify(compactTiles, Object.keys(compactTiles).sort());
       return `export default ${styleText}; export const compactTiles = ${manifest};`;
+    },
+    transformIndexHtml: {
+      order: 'post',
+      handler() {
+        if (!openingTiles.some((tiles) => tiles.length)) return;
+        // The markup and CSS are already in place, so measure the same map
+        // pane the app will use. inlineIntoHtml puts the app module after this.
+        return [{
+          tag: 'script',
+          injectTo: 'body',
+          children: `(() => {
+const params = new URLSearchParams(location.hash.slice(1));
+if (!window.DecompressionStream || ['item', 'lat', 'lon', 'z'].some(key => params.has(key))) return;
+const map = document.getElementById('map');
+const globeZoom = ${globeZoomForSize.toString()};
+const z = Math.floor(globeZoom(Math.min(map.clientWidth, map.clientHeight)));
+for (const path of ${JSON.stringify(openingTiles)}[z]) {
+  const link = document.createElement('link');
+  link.rel = 'preload';
+  link.as = 'fetch';
+  link.crossOrigin = 'anonymous';
+  link.fetchPriority = 'high';
+  link.href = path;
+  document.head.appendChild(link);
+}
+})()`,
+        }];
+      },
     },
   };
 }
@@ -192,9 +234,10 @@ function basemapStyle(): Plugin {
  *   earlyreads.ts hands both to the worker (window.footprintReads). Like
  *   PMTiles, uncached in Chromium on Windows (its cached range responses are
  *   unreliable there).
- * - open connections to the tile hosts (the edge Worker, for footprints and
- *   buildings, and the basemap); to TiTiler and the STAC API only when the
- *   link opens an image (otherwise they're first used later).
+ * - open a connection to the edge Worker for footprints and buildings.
+ *   The opening basemap tiles are same-origin. Preconnect to OpenFreeMap
+ *   for high-zoom position links or browsers that can't use compact tiles,
+ *   and to TiTiler and the STAC API when the link opens an image.
  */
 function earlyFetches(): Plugin {
   return {
@@ -205,9 +248,11 @@ var u=navigator.userAgent,noStore=/Windows/.test(u)&&/Chrome|Chromium|Edg|OPR|Br
 var R=window.footprintReads=[];
 function read(s,n){var p=fetch(${JSON.stringify(FOOTPRINTS_PMTILES)},{headers:{Range:"bytes="+s+"-"+(s+n-1)},cache:noStore?"no-store":"default"}).then(function(r){if(r.status!==206){if(r.body)r.body.cancel();return}var h=function(k){return r.headers.get(k)||void 0};return r.arrayBuffer().then(function(d){return{offset:s,data:d,etag:h("ETag"),cacheControl:h("Cache-Control"),expires:h("Expires")}})}).catch(function(){});R.push({offset:s,length:n,read:p});return p}
 read(0,16384).then(function(h){if(!h||h.data.byteLength<56)return;var v=new DataView(h.data),u=function(o){return v.getUint32(o+4,true)*4294967296+v.getUint32(o,true)},n=u(48);if(n)read(u(40),Math.min(n,32768))});
-function link(rel,href,as){var l=document.createElement("link");l.rel=rel;l.href=href;l.crossOrigin="anonymous";if(as)l.as=as;document.head.appendChild(l)}
-link("preconnect","${EDGE_ORIGIN}");link("preconnect","${OFM}");
-if(/item=/.test(location.hash)){link("preconnect","https://tiles.imagery.hotosm.org");link("preconnect","https://api.imagery.hotosm.org")}
+function preconnect(href){var l=document.createElement("link");l.rel="preconnect";l.href=href;l.crossOrigin="anonymous";document.head.appendChild(l)}
+var p=new URLSearchParams(location.hash.slice(1));
+preconnect("${EDGE_ORIGIN}");
+if(!window.DecompressionStream||Number(p.get("z"))>=4)preconnect("${OFM}");
+if((p.get("item")||"").includes("/")){preconnect("${new URL(TITILER_URL).origin}");preconnect("${new URL(STAC_URL).origin}")}
 })()`;
       return [
         { tag: 'meta', attrs: { charset: 'UTF-8' }, injectTo: 'head-prepend' as const },

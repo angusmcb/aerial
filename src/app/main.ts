@@ -1,6 +1,7 @@
 import { imageNavigation } from './navigation';
 import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
+import { globeZoomForSize } from './zoom';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages } from './edges';
 import './app.css';
@@ -54,12 +55,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 // ---------- URL state ----------
 const params = new URLSearchParams(location.hash.slice(1));
 
-/** Zoom at which the globe fills about three quarters of the map pane. At
- * zoom z the globe is about 144 * 2^z CSS px across (measured). */
 function globeZoom(): number {
   const el = document.getElementById('map');
   const size = el ? Math.min(el.clientWidth, el.clientHeight) : 600;
-  return Math.max(0.5, Math.min(3, Math.log2((0.75 * size) / 144)));
+  return globeZoomForSize(size);
 }
 function readFilters(p: URLSearchParams): State['filters'] {
   return {
