@@ -129,6 +129,7 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
   transition: opacity 140ms ease-out;
 }
 #map.zooming .maplibregl-ctrl-scale { opacity: 0; transition: none; }
+#map.scale-out-of-range .maplibregl-ctrl-scale { visibility: hidden; }
 .chip.problem { background: none; color: var(--muted); border: 1px solid var(--line); }
 .card:has(.chip.problem) { opacity: 0.55; }
 
