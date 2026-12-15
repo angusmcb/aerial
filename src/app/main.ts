@@ -237,13 +237,18 @@ let shownId: string | null = null; // the selected image whose tiles are on the 
  * view; where it lands, the list shows the images in view there.
  */
 let flyingToSelected = false;
+const IMAGE_ZOOM_LIMIT = 17;
 function zoomToSelected(bbox = state.selectedBbox): void {
   if (!bbox || !state.selected) {
     flyingToSelected = false;
     return;
   }
   flyingToSelected = true;
-  fitTo(map, bbox, 17, { toSelected: true });
+  if (map.getZoom() < 4) view.preconnectBasemap();
+  view.warmBasemap(bbox, IMAGE_ZOOM_LIMIT);
+  view.warmImagery(state.selected, bbox, state.selectedNodata, IMAGE_ZOOM_LIMIT);
+  if (state.showBuildings) view.warmBuildings(bbox, IMAGE_ZOOM_LIMIT);
+  fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true });
   const landed = () => {
     flyingToSelected = false;
     refreshFromMap(); // the list for where it landed
@@ -272,6 +277,7 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
   const token = ++selectSeq;
   // On its way to the image (once its bbox is known): not "out of view" yet.
   flyingToSelected = !!(f && opts.zoom);
+  if (flyingToSelected && map.getZoom() < 4) view.preconnectBasemap();
   stopGlobe();
   const changed = (state.selected?.id ?? null) !== (f?.id ?? null);
   const urlMode = changed ? 'push' : 'replace';
@@ -296,6 +302,19 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
     writeUrl(urlMode);
     return;
   }
+  let imageReady = false;
+  void buildings!.then((b) => {
+    showBuildingCount(f, b);
+    if (token !== selectSeq) return;
+    state.buildings = b;
+    // Load the TileJSON immediately. Show the overlay once the new image
+    // can replace the previous preview.
+    view.setBuildings(b?.tilejson ?? null, imageReady && state.showBuildings);
+    if (opts.zoom && (!imageReady || flyingToSelected) && state.showBuildings && state.selectedBbox) {
+      view.warmBuildings(state.selectedBbox, IMAGE_ZOOM_LIMIT);
+    }
+    if (imageReady) renderBuildingsChip();
+  });
   writeUrl(urlMode);
   renderSidebar(); // the card is marked at once; the image follows
   // Without a prefetched bbox (a shared link, or a click before prefetch got
@@ -312,18 +331,18 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
       state.selectedBbox = info.bbox;
     }
   }
+  if (opts.zoom && state.selectedBbox) {
+    view.warmBasemap(state.selectedBbox, IMAGE_ZOOM_LIMIT);
+    if (state.showBuildings) view.warmBuildings(state.selectedBbox, IMAGE_ZOOM_LIMIT);
+  }
   const nodata = await items.nodataFor(f);
   if (token !== selectSeq) return;
   state.selectedNodata = nodata;
   view.setSelected(f, { bbox: state.selectedBbox ?? undefined, nodata });
   shownId = f.id;
-  void buildings!.then((b) => {
-    showBuildingCount(f, b);
-    if (token !== selectSeq) return;
-    state.buildings = b;
-    view.setBuildings(b?.tilejson ?? null, state.showBuildings);
-    renderBuildingsChip();
-  });
+  imageReady = true;
+  view.setBuildings(state.buildings?.tilejson ?? null, state.showBuildings);
+  renderBuildingsChip();
   preloadNeighbours(f);
   renderSidebar();
   if (opts.zoom) zoomToSelected();

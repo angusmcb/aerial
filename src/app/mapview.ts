@@ -1,6 +1,6 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the one selected image (a 512 px placeholder, then TiTiler tiles).
-import { addProtocol, AttributionControl, Map as MlMap, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent } from 'maplibre-gl';
+import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
@@ -24,10 +24,13 @@ import {
 
 const ACCENT = '#d63f3f';
 const LINE = '#2b5fab';
+const IMAGE_FIT_PADDING = 60;
 /** Footprints smaller than this on screen (px, longest side) also get a dot. */
 const DOT_BELOW_PX = 10;
 
 type Bbox = [number, number, number, number];
+type LandingView = { center: MercatorCoordinate; zoom: number };
+type LandingTileSource = { template: string; tileSize: 256 | 512; minZoom: number; maxZoom: number; bounds?: Bbox };
 
 // (Without its source-map comment, which from a blob can only 404.)
 setWorkerUrl(URL.createObjectURL(new Blob([maplibreWorkerCode.replace(/\n\/\/# sourceMappingURL=.*\s*$/, '')], { type: 'text/javascript' })));
@@ -52,6 +55,10 @@ addProtocol('aerial-basemap', async ({ url }, { signal }) => {
 export interface MapView {
   map: MlMap;
   ready: Promise<void>;
+  preconnectBasemap(): void;
+  warmBasemap(bbox: LngLatBoundsLike, maxZoom: number): void;
+  warmBuildings(bbox: Bbox, maxZoom: number): void;
+  warmImagery(f: Footprint, bbox: Bbox, nodata: boolean, maxZoom: number): void;
   warmTiles(f: Footprint, bbox: Bbox | undefined, nodata: boolean, max?: number): void;
   setFilters(f: Filters): void;
   setSelected(f: Footprint | null, opts?: { bbox?: Bbox; nodata?: boolean }): void;
@@ -136,22 +143,112 @@ export function createMapView(container: string, start: { center: [number, numbe
     mapElement.classList.remove('zooming');
   });
   const compactTileUrl = Object.keys(compactTiles)[0];
-  if (compactTileUrl && typeof DecompressionStream !== 'undefined') {
-    const origin = new URL(compactTileUrl).origin;
-    const preconnectBasemap = () => {
+  const basemapOrigin = compactTileUrl && typeof DecompressionStream !== 'undefined'
+    ? new URL(compactTileUrl).origin
+    : null;
+  let basemapPreconnectedAt = 0; // A hint in the original HTML ran at navigation start.
+  function preconnectBasemap(): void {
+    if (!basemapOrigin) return;
+    const previous = document.head.querySelector(`link[rel="preconnect"][href="${basemapOrigin}"]`);
+    const now = performance.now();
+    // An unused socket can expire even if its link is still in the document.
+    if (previous && now - basemapPreconnectedAt < 8000) return;
+    previous?.remove();
+    const link = document.createElement('link');
+    link.rel = 'preconnect';
+    link.crossOrigin = 'anonymous';
+    link.href = basemapOrigin;
+    document.head.appendChild(link);
+    basemapPreconnectedAt = now;
+  }
+  if (basemapOrigin) {
+    const preconnectOnZoom = () => {
       // Compact tiles cover z0–3. Warm the remote host one level before
       // MapLibre starts asking for its tiles.
       if (map.getZoom() < 3) return;
-      map.off('zoom', preconnectBasemap);
-      if (document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) return;
-      const link = document.createElement('link');
-      link.rel = 'preconnect';
-      link.crossOrigin = 'anonymous';
-      link.href = origin;
-      document.head.appendChild(link);
+      map.off('zoom', preconnectOnZoom);
+      preconnectBasemap();
     };
-    map.on('zoom', preconnectBasemap);
-    preconnectBasemap();
+    map.on('zoom', preconnectOnZoom);
+    preconnectOnZoom();
+  }
+  function landingView(bbox: LngLatBoundsLike, maxZoom: number): LandingView | null {
+    if (map.getPitch() || map.getRoll() || Object.values(map.getPadding()).some(Boolean)) return null;
+    const camera = map.cameraForBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom });
+    // At z12 the globe has flattened. The destination viewport is then a
+    // rectangle in Mercator coordinates, even when the flight starts on the globe.
+    if (!camera?.center || camera.zoom === undefined || camera.zoom < 12) return null;
+    return { center: MercatorCoordinate.fromLngLat(LngLat.convert(camera.center).wrap()), zoom: camera.zoom };
+  }
+
+  const warmedLandingTiles = new Set<string>();
+  function warmLandingTiles(landing: LandingView, source: LandingTileSource): void {
+    const zoom = source.tileSize === 256 ? Math.round(landing.zoom + 1) : Math.floor(landing.zoom);
+    if (zoom < source.minZoom) return;
+    const z = Math.min(zoom, source.maxZoom);
+    const tiles = 2 ** z;
+    const x = landing.center.x * tiles;
+    const y = landing.center.y * tiles;
+    const tilePixels = 512 * 2 ** (landing.zoom - z);
+    const { clientWidth, clientHeight } = map.getCanvas();
+    const halfWidth = clientWidth / (2 * tilePixels);
+    const halfHeight = clientHeight / (2 * tilePixels);
+    const [west, south, east, north] = source.bounds ?? [-180, -85.051129, 180, 85.051129];
+    if (west > east) return;
+    const nw = MercatorCoordinate.fromLngLat([west, north]);
+    const se = MercatorCoordinate.fromLngLat([east, south]);
+    const minCol = Math.floor(nw.x * tiles), maxCol = Math.ceil(se.x * tiles);
+    const minRow = Math.max(0, Math.floor(nw.y * tiles)), maxRow = Math.min(tiles, Math.ceil(se.y * tiles));
+    const visible: { col: number; row: number; distance: number }[] = [];
+    for (let col = Math.floor(x - halfWidth); col < x + halfWidth; col++) {
+      const wrapped = (col + tiles) % tiles;
+      if (wrapped < minCol || wrapped >= maxCol) continue;
+      for (let row = Math.max(minRow, Math.floor(y - halfHeight)); row < Math.min(maxRow, y + halfHeight); row++) {
+        visible.push({ col: wrapped, row, distance: Math.hypot(col + 0.5 - x, row + 0.5 - y) });
+      }
+    }
+    visible.sort((a, b) => a.distance - b.distance);
+    for (const { col, row } of visible.slice(0, 4)) {
+      const url = source.template.replace('{z}', String(z)).replace('{x}', String(col)).replace('{y}', String(row));
+      if (warmedLandingTiles.has(url)) continue;
+      warmedLandingTiles.add(url);
+      void fetch(url, { priority: 'low' }).then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        await response.arrayBuffer(); // Finish the download so MapLibre can use the HTTP cache.
+      }).catch(() => warmedLandingTiles.delete(url));
+    }
+  }
+
+  function warmBasemap(bbox: LngLatBoundsLike, maxZoom: number): void {
+    const source = typeof basemapStyle === 'string' ? undefined : basemapStyle.sources.openmaptiles;
+    if (source?.type !== 'vector' || source.tiles?.length !== 1 || source.scheme === 'tms') return;
+    const landing = landingView(bbox, maxZoom);
+    if (landing) warmLandingTiles(landing, { template: source.tiles[0], tileSize: 512, minZoom: source.minzoom ?? 0, maxZoom: source.maxzoom ?? 22 });
+  }
+
+  function warmImagery(f: Footprint, bbox: Bbox, nodata: boolean, maxZoom: number): void {
+    const landing = landingView(bbox, maxZoom);
+    if (landing) warmLandingTiles(landing, {
+      template: tileUrl(f, nodata),
+      tileSize: 256,
+      minZoom: PREVIEW_MIN_ZOOM,
+      maxZoom: nativeZoom(f.gsd, (bbox[1] + bbox[3]) / 2),
+      bounds: bbox,
+    });
+  }
+
+  function warmBuildings(bbox: Bbox, maxZoom: number): void {
+    const source = map.getSource<VectorTileSource>('bld');
+    const landing = source && landingView(bbox, maxZoom);
+    if (!source || !landing) return;
+    const warm = () => {
+      if (map.getSource('bld') !== source || source.tiles?.length !== 1 || source.scheme === 'tms') return;
+      warmLandingTiles(landing, {
+        template: source.tiles[0], tileSize: 512, minZoom: source.minzoom, maxZoom: source.maxzoom, bounds: source.bounds,
+      });
+    };
+    if (source.tiles) warm();
+    else source.once('data', warm); // Reuse the TileJSON MapLibre is already loading.
   }
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown image's provider and licence are
@@ -634,6 +731,10 @@ export function createMapView(container: string, start: { center: [number, numbe
   return {
     map,
     ready,
+    preconnectBasemap,
+    warmBasemap,
+    warmBuildings,
+    warmImagery,
     warmTiles,
     setFilters,
     setSelected,
@@ -734,7 +835,7 @@ function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
 }
 
 export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18, eventData?: object): void {
-  map.fitBounds(bbox, { padding: 60, maxZoom, duration: 1200 }, eventData);
+  map.fitBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom, duration: 1200 }, eventData);
 }
 
 function dotImage(): ImageData {
