@@ -41,12 +41,20 @@ interface State {
   zoom: number;
   visible: Footprint[]; // footprints in view, after filters
   hidden: number; // footprints in view the filters hide
-  selected: Footprint | null;
-  selectedBbox: [number, number, number, number] | null;
-  selectedNodata: boolean;
+  /** In the order picked: the last is the active one. */
+  selection: Map<string, Selected>;
   limit: number;
-  buildings: Buildings | null; // detected buildings for the selected image
   showBuildings: boolean;
+}
+
+type Bbox = [number, number, number, number];
+interface Selected {
+  f: Footprint;
+  bbox: Bbox | null;
+  nodata: boolean;
+  buildings: Buildings | null; // detected buildings over it
+  shown: boolean; // its tiles are on the map
+  abort: AbortController;
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -77,22 +85,20 @@ const state: State = {
   zoom: params.has('z') ? Number(params.get('z')) : globeZoom(),
   visible: [],
   hidden: 0,
-  selected: null,
-  selectedBbox: null,
-  selectedNodata: true,
+  selection: new Map(),
   limit: PAGE,
-  buildings: null,
   showBuildings: true,
 };
 
 /**
- * The link holds the selected image and the filters, not the map position.
+ * The link holds the selected images and the filters, not the map position.
  * Selecting a different image adds a history entry, so Back returns to the
- * previous one; filter changes replace the current entry.
+ * previous one; adding or removing one with shift, and filter changes,
+ * replace the current entry.
  */
 function writeUrl(mode: 'push' | 'replace' = 'replace'): void {
   const p = new URLSearchParams();
-  if (state.selected) p.set('item', `${state.selected.collection}/${state.selected.id}`);
+  for (const { f } of state.selection.values()) p.append('item', `${f.collection}/${f.id}`);
   const f = state.filters;
   if (f.source) p.set('source', f.source);
   if (f.platform) p.set('platform', f.platform);
@@ -122,14 +128,14 @@ function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
 }
 
 /** The list is always newest first. */
-/** The selected image stays in the list while it is on screen and passes
- * the filters, even where the footprint tiles leave it out (low zooms drop
+/** Selected images stay in the list while on screen and passing the
+ * filters, even where the footprint tiles leave them out (low zooms drop
  * small footprints). */
 function withSelected(list: Footprint[]): Footprint[] {
-  const f = state.selected;
-  if (!f || list.some((v) => v.id === f.id)) return list;
-  if (!state.selectedBbox || offscreen(f) || !passesFilters(f)) return list;
-  return [...list, f];
+  const extra = [...state.selection.values()]
+    .filter((s) => s.bbox && !list.some((v) => v.id === s.f.id) && !offscreen(s.f) && passesFilters(s.f))
+    .map((s) => s.f);
+  return extra.length ? [...list, ...extra] : list;
 }
 function passesFilters(f: Footprint): boolean {
   return matchesFilters({ collection: f.collection, platform: f.platform, acquisition_end: f.date, gsd: f.gsd }, state.filters);
@@ -206,9 +212,10 @@ function refreshFromMap(): void {
   // Everything in view, list order first: a click anywhere should find its
   // placeholder already cached.
   items.prefetch(state.visible);
-  if (state.selected) {
+  const a = active();
+  if (a) {
     void items.fetchBboxes(state.visible.slice(0, PAGE * 2));
-    preloadNeighbours(state.selected);
+    preloadNeighbours(a.f);
   }
 }
 
@@ -219,35 +226,53 @@ const scheduleRefresh = () => {
 };
 
 // ---------- selection ----------
-let stacAbort: AbortController | null = null;
-let selectSeq = 0;
+// Several images can be selected at once (shift-click a card or the map):
+// all of them, and their buildings, are on the map together. The one
+// picked last is the active one, which the arrows step from.
 
 /**
- * The list prefetches bbox, nodata type and placeholder for the images in it,
- * so for those this is synchronous apart from a short wait for /info if it
- * hasn't answered yet. Anything still missing arrives later and is applied
- * without restarting the preview.
- */
-let shownId: string | null = null; // the selected image whose tiles are on the map
-
-/**
- * When the app moves the map to the selected image (a card or arrow while
- * very zoomed out, a search result, the pinned card), the list holds still
- * while the map is on its way, and the selected image isn't called out of
- * view; where it lands, the list shows the images in view there.
+ * When the app moves the map to the selection (a card or arrow while very
+ * zoomed out, a search result, Go to), the list holds still while the map
+ * is on its way, and the selection isn't called out of view; where it
+ * lands, the list shows the images in view there.
  */
 let flyingToSelected = false;
 const IMAGE_ZOOM_LIMIT = 17;
-function zoomToSelected(bbox = state.selectedBbox): void {
-  if (!bbox || !state.selected) {
+
+/** The last image picked, or none. */
+function active(): Selected | undefined {
+  let last: Selected | undefined;
+  for (const s of state.selection.values()) last = s;
+  return last;
+}
+const selectedImages = () => [...state.selection.values()].map((s) => s.f);
+/** Still selected (not dropped or picked again since). */
+const alive = (s: Selected) => state.selection.get(s.f.id) === s;
+
+/** Everything selected, as one box (only the images whose bbox is known). */
+function selectionBbox(): Bbox | null {
+  let b: Bbox | null = null;
+  for (const { bbox } of state.selection.values()) {
+    if (!bbox) continue;
+    b = b ? [Math.min(b[0], bbox[0]), Math.min(b[1], bbox[1]), Math.max(b[2], bbox[2]), Math.max(b[3], bbox[3])] : [...bbox];
+  }
+  return b;
+}
+
+function zoomToSelected(bbox = selectionBbox()): void {
+  if (!bbox || !state.selection.size) {
     flyingToSelected = false;
     return;
   }
   flyingToSelected = true;
   if (map.getZoom() < 4) view.preconnectBasemap();
   view.warmBasemap(bbox, IMAGE_ZOOM_LIMIT);
-  view.warmImagery(state.selected, bbox, state.selectedNodata, IMAGE_ZOOM_LIMIT);
-  if (state.showBuildings) view.warmBuildings(bbox, IMAGE_ZOOM_LIMIT);
+  // Landing tiles for one image (several land at a zoom none of them sets).
+  const only = state.selection.size === 1 ? active() : undefined;
+  if (only?.bbox) {
+    view.warmImagery(only.f, only.bbox, only.nodata, IMAGE_ZOOM_LIMIT);
+    if (state.showBuildings) view.warmBuildings(only.f.id, only.bbox, IMAGE_ZOOM_LIMIT);
+  }
   fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true });
   const landed = () => {
     flyingToSelected = false;
@@ -261,103 +286,130 @@ map.on('movestart', (e) => {
   if (!('toSelected' in e)) flyingToSelected = false;
 });
 
-/** The keyboard focus follows the arrow keys to the selected card, so Enter
+/** The keyboard focus follows the arrow keys to the active card, so Enter
  * (and Tab) carry on from it rather than from wherever the focus was. */
 function focusSelected(): void {
-  if (state.selected) cardCache.get(state.selected.id)?.focus({ preventScroll: true });
+  const a = active();
+  if (a) cardCache.get(a.f.id)?.focus({ preventScroll: true });
 }
 
-/** Scroll the selected image's card into view, if it's in the list. */
+/** Scroll the active image's card into view, if it's in the list. */
 function revealSelected(): void {
-  if (state.selected) cardCache.get(state.selected.id)?.scrollIntoView({ block: 'nearest' });
+  const a = active();
+  if (a) cardCache.get(a.f.id)?.scrollIntoView({ block: 'nearest' });
 }
 
-async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promise<void> {
+/** Select just this image, or none. */
+function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promise<void> {
+  return setSelection(f ? [f] : [], opts);
+}
+
+/** Add an image to the selection, or take it out. */
+function toggle(f: Footprint): Promise<void> {
+  const rest = selectedImages().filter((s) => s.id !== f.id);
+  return setSelection(state.selection.has(f.id) ? rest : [...rest, f], { history: 'replace' });
+}
+
+/**
+ * The list prefetches bbox, nodata type and placeholder for the images in it,
+ * so for those this is synchronous apart from a short wait for /info if it
+ * hasn't answered yet. Anything still missing arrives later and is applied
+ * without restarting the preview. Images that stay selected carry on as
+ * they are; images that leave it stay on the map until a newly selected
+ * one is drawn, so switching never shows a blank frame.
+ */
+async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: 'push' | 'replace' } = {}): Promise<void> {
   stopFinding();
-  const token = ++selectSeq;
-  // On its way to the image (once its bbox is known): not "out of view" yet.
-  flyingToSelected = !!(f && opts.zoom);
-  if (flyingToSelected && map.getZoom() < 4) view.preconnectBasemap();
   stopGlobe();
-  const changed = (state.selected?.id ?? null) !== (f?.id ?? null);
-  const urlMode = changed ? 'push' : 'replace';
-  if (f && !state.selected) listView = captureListView();
-  if (!f) {
-    listView = null;
-  }
-  state.selected = f;
-  state.selectedBbox = f ? items.cachedBbox(f) ?? null : null;
-  shownId = null;
-  // The buildings overlay can load independently of the imagery preview.
-  const buildings = f ? buildingsFor(f) : null;
-  if (changed) {
-    state.buildings = null;
-    view.setBuildings(null, false);
-    renderBuildingsChip();
-  }
-  if (!f) {
-    view.setSelected(null);
-    scheduleRefresh(); // drops it from the list if only the selection kept it there
-    renderSidebar();
-    writeUrl(urlMode);
-    return;
-  }
-  void buildings!.then((b) => {
-    showBuildingCount(f, b);
-    if (token !== selectSeq) return;
-    state.buildings = b;
-    view.setBuildings(b?.tilejson ?? null, state.showBuildings);
-    if (flyingToSelected && state.showBuildings && state.selectedBbox) {
-      view.warmBuildings(state.selectedBbox, IMAGE_ZOOM_LIMIT);
+  const ids = fs.map((f) => f.id);
+  const changed = ids.join('\n') !== [...state.selection.keys()].join('\n');
+  // On its way to the selection (once a bbox is known): not "out of view" yet.
+  flyingToSelected = !!(fs.length && opts.zoom);
+  if (flyingToSelected && map.getZoom() < 4) view.preconnectBasemap();
+  if (fs.length && !state.selection.size) listView = captureListView();
+  if (!fs.length) listView = null;
+  const next = new Map<string, Selected>();
+  const fresh: Selected[] = [];
+  for (const f of fs) {
+    let s = state.selection.get(f.id);
+    if (!s) {
+      s = { f, bbox: items.cachedBbox(f) ?? null, nodata: true, buildings: null, shown: false, abort: new AbortController() };
+      fresh.push(s);
     }
+    next.set(f.id, s);
+  }
+  for (const [id, s] of state.selection) {
+    if (next.has(id)) continue;
+    s.abort.abort();
+    view.setBuildings(id, null);
+  }
+  state.selection = next;
+  // With new images to draw, the ones leaving go once the first is drawn.
+  if (!fresh.length) view.hideImages(ids);
+  renderBuildingsChip();
+  writeUrl(opts.history ?? (changed ? 'push' : 'replace'));
+  if (!fs.length) scheduleRefresh(); // drops images only the selection kept in the list
+  renderSidebar(); // the cards are marked at once; the images follow
+  if (!fs.length) return;
+  const one = fs.length === 1;
+  await Promise.all(fresh.map((s) => load(s, { zoom: !!opts.zoom && one })));
+  // Already selected, or several at once: go there now.
+  if (opts.zoom && (!one || !fresh.length) && state.selection.size) zoomToSelected();
+}
+
+/** One image's preview, placeholder and buildings onto the map. */
+async function load(s: Selected, opts: { zoom: boolean }): Promise<void> {
+  const { f } = s;
+  // The buildings overlay can load independently of the imagery preview.
+  void buildingsFor(f).then((b) => {
+    showBuildingCount(f, b);
+    if (!alive(s)) return;
+    s.buildings = b;
+    view.setBuildings(f.id, b?.tilejson ?? null);
+    if (flyingToSelected && state.showBuildings && s.bbox) view.warmBuildings(f.id, s.bbox, IMAGE_ZOOM_LIMIT);
     renderBuildingsChip();
   });
-  writeUrl(urlMode);
-  renderSidebar(); // the card is marked at once; the image follows
   // Without a prefetched bbox (a shared link, or a click before prefetch got
   // there) wait for STAC too, so the tile source has bounds and doesn't ask
   // for tiles outside the image.
-  stacAbort?.abort();
-  stacAbort = new AbortController();
-  const stac = fetchStac(f.collection, f.id, stacAbort.signal);
-  if (!state.selectedBbox) {
+  const stac = fetchStac(f.collection, f.id, s.abort.signal);
+  // Dropped from the selection before it is awaited below: aborted, unheard.
+  stac.catch(() => undefined);
+  if (!s.bbox) {
     const info = await stac.catch(() => null);
-    if (token !== selectSeq) return;
+    if (!alive(s)) return;
     if (info) {
       items.rememberBbox(f, info.bbox);
-      state.selectedBbox = info.bbox;
+      s.bbox = info.bbox;
     }
   }
-  if (opts.zoom && state.selectedBbox) {
-    view.warmBasemap(state.selectedBbox, IMAGE_ZOOM_LIMIT);
-    if (state.showBuildings) view.warmBuildings(state.selectedBbox, IMAGE_ZOOM_LIMIT);
-  }
+  if (opts.zoom && s.bbox) view.warmBasemap(s.bbox, IMAGE_ZOOM_LIMIT);
   const nodata = await items.nodataFor(f);
-  if (token !== selectSeq) return;
-  state.selectedNodata = nodata;
-  view.setSelected(f, { bbox: state.selectedBbox ?? undefined, nodata });
-  shownId = f.id;
-  preloadNeighbours(f);
+  if (!alive(s)) return;
+  s.nodata = nodata;
+  view.showImage(f, { bbox: s.bbox ?? undefined, nodata }, [...state.selection.keys()]);
+  s.shown = true;
+  if (s === active()) preloadNeighbours(f);
   renderSidebar();
   if (opts.zoom) zoomToSelected();
 
   // Full STAC item: the exact bbox, if it wasn't prefetched.
   try {
     const info = await stac;
-    if (token !== selectSeq) return;
+    if (!alive(s)) return;
     items.rememberBbox(f, info.bbox);
-    const hadBbox = !!state.selectedBbox;
-    state.selected = { ...info.footprint, ...f, sensor: f.sensor || info.footprint.sensor, fileSize: f.fileSize ?? info.footprint.fileSize };
-    state.selectedBbox = info.bbox;
+    const hadBbox = !!s.bbox;
+    s.f = { ...info.footprint, ...f, sensor: f.sensor || info.footprint.sensor, fileSize: f.fileSize ?? info.footprint.fileSize };
+    s.bbox = info.bbox;
     if (!hadBbox) {
-      view.setPlaceholder(state.selected, info.bbox, nodata);
-      if (opts.zoom) zoomToSelected(info.bbox);
+      view.setPlaceholder(s.f, info.bbox, nodata);
+      if (opts.zoom) zoomToSelected();
     }
     renderSidebar();
   } catch (err) {
     if ((err as Error).name === 'AbortError') return;
     console.warn(err);
-    if (token === selectSeq && flyingToSelected && !state.selectedBbox) {
+    if (alive(s) && flyingToSelected && !selectionBbox()) {
       flyingToSelected = false; // nowhere to go
       renderSidebar();
     }
@@ -376,12 +428,12 @@ function preloadNeighbours(f: Footprint): void {
   }
 }
 
-/** The list's arrows and [ ]: the image before or after the selected one in
- * the list (with none selected, or the selected one not in the list, › starts
- * at the top). The list only holds images in view, so the map stays put,
- * unless it's very zoomed out: then it zooms to the image. */
+/** The list's arrows and [ ]: the image before or after the active one in
+ * the list (with none selected, or the active one not in the list, › starts
+ * at the top), selected on its own. The list only holds images in view, so
+ * the map stays put, unless it's very zoomed out: then it zooms to the image. */
 async function stepImage(direction: 'previous' | 'next'): Promise<void> {
-  const target = imageNavigation(state.visible, state.selected?.id ?? '')[direction];
+  const target = imageNavigation(state.visible, active()?.f.id ?? '')[direction];
   if (!target) return;
   // Past the cards drawn so far: draw the next page, so its card is there.
   const i = state.visible.indexOf(target);
@@ -402,9 +454,14 @@ items.onRenderChange((f) => {
     img.dataset.cleanSrc = items.cardThumbUrl(f);
     observeCleanImages(el);
   }
-  // Only once its tiles are on the map: a select still in progress picks the
-  // stretch up itself, and restarting it would cancel its zoom.
-  if (state.selected?.id === f.id && shownId === f.id) void select(state.selected, { zoom: false });
+  // Only once its tiles are on the map: a load still in progress picks the
+  // stretch up itself.
+  const s = state.selection.get(f.id);
+  if (s?.shown) void items.nodataFor(s.f).then((nodata) => {
+    if (!alive(s)) return;
+    s.nodata = nodata;
+    view.showImage(s.f, { bbox: s.bbox ?? undefined, nodata }, [...state.selection.keys()]);
+  });
 });
 
 // ---------- broken files ----------
@@ -425,7 +482,16 @@ const SHORT_COUNTRY: Record<string, string> = {
   'Papua New Guinea': 'PNG',
 };
 const shortCountry = (name: string) => SHORT_COUNTRY[name] ?? name.replace(/ and /g, ' & ');
-const buildingCountLabel = (count: number) => `${count.toLocaleString()} ${count === 1 ? 'building' : 'buildings'}`;
+/** 950, 1.5k, 67k, 1.4M: one decimal below 10, whole numbers above. */
+function abbreviate(n: number): string {
+  for (const [size, unit] of [[1e6, 'M'], [1e3, 'k']] as const) {
+    if (n < size * (unit === 'M' ? 0.9995 : 1)) continue; // 999,950 is 1M, not 1000k
+    const v = n / size;
+    return `${v < 10 ? Math.round(v * 10) / 10 : Math.round(v)}${unit}`;
+  }
+  return String(n);
+}
+const buildingCountLabel = (count: number) => `${abbreviate(count)} ${count === 1 ? 'building' : 'buildings'}`;
 
 /** The chips fit within the thumbnail height, including late arrivals. */
 function chipsHtml(f: Footprint): string {
@@ -439,7 +505,7 @@ function chipsHtml(f: Footprint): string {
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     p ? `<span class="chip problem">${PROBLEM_CHIP[p]}</span>` : '',
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the image centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
-    buildings ? `<span class="chip buildings" title="Detected buildings">${buildingCountLabel(buildings)}</span>` : '',
+    buildings ? `<span class="chip buildings" title="${buildings.toLocaleString()} detected buildings">${buildingCountLabel(buildings)}</span>` : '',
   ].join('');
 }
 
@@ -451,12 +517,10 @@ function showBuildingCount(f: Footprint, buildings: Buildings | null): void {
   updateChips(f);
 }
 
-/** Redraw one image's chips in place (its card, and the pinned copy). */
+/** Redraw one image's chips in place. */
 function updateChips(f: Footprint): void {
-  for (const el of [cardCache.get(f.id), document.querySelector<HTMLElement>(`#pinned .card[data-id="${CSS.escape(f.id)}"]`)]) {
-    const chips = el?.querySelector('.chips');
-    if (chips) chips.innerHTML = chipsHtml(f);
-  }
+  const chips = cardCache.get(f.id)?.querySelector('.chips');
+  if (chips) chips.innerHTML = chipsHtml(f);
 }
 
 // ---------- true outlines ----------
@@ -602,7 +666,7 @@ function updateCountry(f: Footprint): void {
 function showCountry(id: string, name: string): void {
   if (countries.get(id) === name) return;
   countries.set(id, name);
-  const f = state.visible.find((v) => v.id === id) ?? (state.selected?.id === id ? state.selected : undefined);
+  const f = state.visible.find((v) => v.id === id) ?? state.selection.get(id)?.f;
   if (f) updateChips(f);
 }
 items.onBbox((f) => {
@@ -638,7 +702,7 @@ const moreObserver = new IntersectionObserver(
   { root: document.getElementById('content'), rootMargin: '400px' },
 );
 
-/** Where the selected card sits in the list's view, while it is on screen. */
+/** Where the active card sits in the list's view, while it is on screen. */
 let selAnchor: { id: string; top: number } | null = null;
 function visibleTop(el: HTMLElement, content: HTMLElement): number | null {
   const top = el.getBoundingClientRect().top - content.getBoundingClientRect().top;
@@ -647,7 +711,7 @@ function visibleTop(el: HTMLElement, content: HTMLElement): number | null {
 /** Kept up to date as the list is drawn and scrolled; left as it was while
  * the card isn't in the list. */
 function rememberAnchor(): void {
-  const id = state.selected?.id;
+  const id = active()?.f.id;
   const el = id ? cardCache.get(id) : undefined;
   const content = $('#content');
   if (!id || !el || !content.contains(el)) return;
@@ -663,8 +727,8 @@ function reconcileList(content: HTMLElement): void {
     ul = content.querySelector<HTMLUListElement>(':scope > ul.cards')!;
   }
   const list = state.visible;
-  const sel = state.selected?.id;
-  // The selected card holds its place on screen while cards come and go
+  const sel = active()?.f.id;
+  // The active card holds its place on screen while cards come and go
   // around it (the map moved to it, or was panned): measured before, and the
   // list scrolled by however far it moved. If the list was briefly replaced
   // (Loading imagery… while the view's footprints arrive), the place it last
@@ -679,8 +743,9 @@ function reconcileList(content: HTMLElement): void {
   void items.fetchBboxes(list.slice(0, Math.max(state.limit, PAGE * 2)));
   shown.forEach((f, i) => {
     const el = cardElement(f);
-    el.classList.toggle('selected', f.id === sel);
-    el.setAttribute('aria-current', String(f.id === sel));
+    const picked = state.selection.has(f.id);
+    el.classList.toggle('selected', picked);
+    el.setAttribute('aria-current', String(picked));
     if (ul.children[i] !== el) ul.insertBefore(el, ul.children[i] ?? null);
   });
   while (ul.children.length > shown.length) ul.lastElementChild!.remove();
@@ -708,11 +773,12 @@ const EYE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10
 const EYE_OFF = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7c2 0 3.8.7 5.3 1.7M22 12s-3.6 7-10 7c-2 0-3.8-.7-5.3-1.7"/><path d="M3 3l18 18"/></svg>';
 function renderBuildingsChip(): void {
   const chip = $<HTMLButtonElement>('#buildings-chip');
-  const b = state.selected ? state.buildings : null;
-  chip.hidden = !b;
-  if (!b) return;
+  const found = [...state.selection.values()].flatMap((s) => (s.buildings ? [s.buildings] : []));
+  chip.hidden = !found.length;
+  if (!found.length) return;
   const on = state.showBuildings;
-  const count = b.count != null ? buildingCountLabel(b.count) : 'Buildings';
+  const total = found.every((b) => b.count != null) ? found.reduce((n, b) => n + b.count!, 0) : null;
+  const count = total != null ? buildingCountLabel(total) : 'Buildings';
   const html = `<span class="swatch"></span><span>${count}</span>${on ? EYE : EYE_OFF}`;
   if (chip.innerHTML !== html) chip.innerHTML = html;
   chip.classList.toggle('off', !on);
@@ -726,7 +792,7 @@ function renderSidebar(): void {
   countLabel.hidden = listLoading();
   const count = state.visible.length;
   // Previous/next beside the count: through the list, in its order.
-  const nav = imageNavigation(state.visible, state.selected?.id ?? '');
+  const nav = imageNavigation(state.visible, active()?.f.id ?? '');
   $<HTMLButtonElement>('#prev-image').disabled = count < 2 || !nav.previous;
   $<HTMLButtonElement>('#next-image').disabled = count < 2 || !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
@@ -744,16 +810,15 @@ function renderSidebar(): void {
     if (next) content.append(next);
   }
   observeCleanImages(content);
-  renderPinned();
+  renderSelectionBar();
 }
 
 /**
- * The selected image when it isn't in the list (panned or zoomed away from,
- * or hidden by a filter): its card waits under the list, above the filters,
- * so nothing in the list moves. Clicking it goes back to the image; × clears
- * the selection.
+ * A line under the list header while several images are selected, or a
+ * selected one isn't in the list (panned or zoomed away from, or hidden by a
+ * filter): how many, and buttons to go to them all or clear the selection.
  */
-let pinnedFor = '';
+let selectionBarFor = '';
 /** Not in the list, and not about to be: off screen, or on screen but left
  * out once the footprints for the view are in (a filter hides it). Never
  * while the map is on its way to it, or still loading the view's footprints,
@@ -763,25 +828,25 @@ function outOfView(f: Footprint): boolean {
   return offscreen(f) || (!map.isMoving() && map.isSourceLoaded('footprints'));
 }
 function offscreen(f: Footprint): boolean {
-  const b = items.cachedBbox(f) ?? (f.id === state.selected?.id ? state.selectedBbox : null);
+  const b = items.cachedBbox(f) ?? state.selection.get(f.id)?.bbox;
   const m = map.getBounds();
   return !!b && (b[2] < m.getWest() || b[0] > m.getEast() || b[3] < m.getSouth() || b[1] > m.getNorth());
 }
-function renderPinned(): void {
-  const el = $('#pinned');
-  const f = state.selected;
-  const out = f && outOfView(f) ? f : null;
-  const reason = out && !offscreen(out) && !passesFilters(out) ? 'hidden by the filters' : 'outside the view';
-  const key = out ? `${out.id} ${reason}` : '';
-  if (key === pinnedFor) return;
-  pinnedFor = key;
-  el.hidden = !out;
-  el.innerHTML = out
-    ? `<div class="pinned-label">Selected · ${reason}</div>
-       <ul class="cards">${card(out).replace('class="card"', 'class="card selected" data-action="zoom" title="Go back to this image"')}</ul>
-       <button class="pinned-clear" data-action="clear-selection" aria-label="Clear selection" title="Clear selection">×</button>`
+function renderSelectionBar(): void {
+  const el = $('#selection-bar');
+  const n = state.selection.size;
+  const out = selectedImages().filter(outOfView).length;
+  const text = !n || (n === 1 && !out) ? ''
+    : n === 1 ? 'The selected image isn’t in the list'
+    : `${n} images selected${out ? ` · ${out} not in the list` : ''}`;
+  if (text === selectionBarFor) return;
+  selectionBarFor = text;
+  el.hidden = !text;
+  el.innerHTML = text
+    ? `<span>${text}</span>
+       <button class="link" data-action="zoom" title="Show ${n === 1 ? 'it' : 'them all'} on the map (Enter)">Go to</button>
+       <button class="link" data-action="clear-selection" title="Clear the selection (Esc)">Clear</button>`
     : '';
-  observeCleanImages(el);
 }
 
 // ---------- actions ----------
@@ -827,43 +892,94 @@ function applyFilters(): void {
   map.triggerRepaint();
 }
 
-/** Picking a card selects its image, and zooms to it only when the map is
- * very zoomed out; otherwise the map stays put. Picking the selected card
- * again goes to it. */
-function openCard(f: Footprint) {
-  if (f.id === state.selected?.id) return zoomToSelected();
+/** Picking a card selects its image alone, and zooms to it only when the
+ * map is very zoomed out; otherwise the map stays put. Picking the only
+ * selected card again goes to it. With shift (or ⌘/Ctrl) it is added to the
+ * selection, or taken out. */
+type Modifiers = { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean };
+const adding = (e: Modifiers) => e.shiftKey || e.metaKey || e.ctrlKey;
+function openCard(f: Footprint, e: Modifiers) {
+  if (adding(e)) return void toggle(f);
+  if (state.selection.size === 1 && state.selection.has(f.id)) return zoomToSelected();
   void select(f, { zoom: veryZoomedOut() });
 }
 function veryZoomedOut(): boolean {
   return map.getZoom() < 3;
 }
 
+/**
+ * Touch screens have no shift key: holding a finger still on a card or an
+ * image for half a second adds it to the selection (or takes it out), as a
+ * shift-click does. The click that ends the press is ignored. (Not the
+ * contextmenu event: iOS Safari doesn't send one for a long press.)
+ */
+let longPressedAt = -Infinity;
+const afterLongPress = () => performance.now() - longPressedAt < 800;
+function onLongPress(el: HTMLElement, fire: (x: number, y: number, target: EventTarget | null) => boolean): void {
+  let timer = 0;
+  let start: { x: number; y: number } | null = null;
+  const cancel = () => {
+    clearTimeout(timer);
+    start = null;
+  };
+  el.addEventListener('pointerdown', (e) => {
+    cancel(); // a second finger (a pinch) is no long press
+    if (e.pointerType !== 'touch' || !e.isPrimary) return;
+    const { clientX: x, clientY: y, target } = e;
+    start = { x, y };
+    timer = window.setTimeout(() => {
+      start = null;
+      if (!fire(x, y, target)) return;
+      longPressedAt = performance.now();
+      navigator.vibrate?.(15);
+    }, 500);
+  });
+  // Moving the finger (scrolling the list, panning the map) isn't a press.
+  el.addEventListener('pointermove', (e) => {
+    if (start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) cancel();
+  });
+  el.addEventListener('pointerup', cancel);
+  el.addEventListener('pointercancel', cancel);
+  // Android's own long-press menu (copy, save image…) would open on top.
+  el.addEventListener('contextmenu', (e) => {
+    if (start || afterLongPress()) e.preventDefault();
+  });
+}
+
 const sidebar = $('#sidebar');
+onLongPress($('#content'), (_x, _y, target) => {
+  const id = (target as HTMLElement | null)?.closest<HTMLElement>('.card')?.dataset.id;
+  const f = id && state.visible.find((v) => v.id === id);
+  if (!f) return false;
+  void toggle(f);
+  return true;
+});
 sidebar.addEventListener('click', (e) => {
+  if (afterLongPress()) return;
   const el = e.target as HTMLElement;
   const action = el.closest<HTMLElement>('[data-action]')?.dataset.action;
   if (action) return void onAction(action);
   const id = el.closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
-  if (f) openCard(f);
+  if (f) openCard(f, e);
 });
-// A double-click on a card zooms to it; it shouldn't also select the card's
-// words. (A single press-and-drag still selects text.)
+// A double-click on a card zooms to it, and a shift-click adds it; neither
+// should also select the card's words. (A plain press-and-drag still does.)
 sidebar.addEventListener('mousedown', (e) => {
-  if (e.detail > 1 && (e.target as HTMLElement).closest('.card')) e.preventDefault();
+  if ((e.detail > 1 || e.shiftKey) && (e.target as HTMLElement).closest('.card')) e.preventDefault();
 });
 sidebar.addEventListener('keydown', (e) => {
   const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
   if (action && e.key === 'Enter') return void onAction(action);
   const id = (e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id;
   const f = id && state.visible.find((v) => v.id === id);
-  if (f && e.key === 'Enter') openCard(f);
+  if (f && e.key === 'Enter') openCard(f, e);
 });
 sidebar.addEventListener('mouseover', (e) => view.setHover((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null));
 sidebar.addEventListener('mouseleave', () => view.setHover(null));
 $('#buildings-chip').addEventListener('click', () => {
   state.showBuildings = !state.showBuildings;
-  view.setBuildings(state.buildings?.tilejson ?? null, state.showBuildings);
+  view.setBuildingsVisible(state.showBuildings);
   renderBuildingsChip();
 });
 $('#filters-toggle').addEventListener('click', () => {
@@ -895,14 +1011,14 @@ window.addEventListener('keydown', (e) => {
     if (state.visible.length) void stepImage(direction).then(focusSelected);
     return;
   }
-  // Enter zooms to the selected image, wherever the focus is, unless it is on
+  // Enter zooms to the selected images, wherever the focus is, unless it is on
   // something Enter already acts on (a card, a button, a link).
-  if (e.key === 'Enter' && state.selected && !(e.target instanceof Element && e.target.closest('.card, button, a, [data-action]'))) {
+  if (e.key === 'Enter' && state.selection.size && !(e.target instanceof Element && e.target.closest('.card, button, a, [data-action]'))) {
     e.preventDefault();
     zoomToSelected();
     return;
   }
-  if (e.key === 'Escape' && state.selected) backToImages();
+  if (e.key === 'Escape' && state.selection.size) backToImages();
 }, { capture: true });
 
 // ---------- map events ----------
@@ -916,7 +1032,7 @@ const resetSearch = createSearch($('#search'), {
   goTo: ({ bbox, center, zoom, span }) => {
     stopFinding();
     stopGlobe();
-    if (state.selected) void select(null);
+    if (state.selection.size) void select(null);
     if (span && center) {
       const el = map.getContainer();
       zoom = Math.log2(Math.min(el.clientWidth, el.clientHeight) * span / 144);
@@ -948,7 +1064,7 @@ view.ready.then(async () => {
   let lastZoom = map.getZoom();
   map.on('zoom', () => {
     const z = map.getZoom();
-    if (!holdListDuringMove && !finding && z < lastZoom - 0.05 && !state.visible.length && !state.selected && !wideningFromEmpty) {
+    if (!holdListDuringMove && !finding && z < lastZoom - 0.05 && !state.visible.length && !state.selection.size && !wideningFromEmpty) {
       wideningFromEmpty = true;
       renderSidebar();
     }
@@ -983,9 +1099,10 @@ view.ready.then(async () => {
     if (e.isSourceLoaded && !spinning) scheduleRefresh();
   });
 
-  /** Images under a point in click order: the selected one first if there,
-   * then newest. Images whose pixels don't reach the point are left out once
-   * their mask is known, so empty corners of rectangles don't count. */
+  /** Images under a point in click order: the selected ones first (top of
+   * the stack first), then newest. Images whose pixels don't reach the point
+   * are left out once their mask is known, so empty corners of rectangles
+   * don't count. */
   function imagesAt(e: { point: { x: number; y: number }; lngLat: { lng: number; lat: number } }): Footprint[] {
     const { exact, near } = view.footprintsAt([e.point.x, e.point.y]);
     // A footprint counts if its pixels reach the point (once its mask is
@@ -993,31 +1110,77 @@ view.ready.then(async () => {
     const nearIds = new Set(near.map((f) => String(f.properties._id)));
     let here = sortFootprints(dedupe(uniqueFootprints([...exact, ...near])).kept);
     here = here.filter((f) => nearIds.has(f.id) || items.hasPixelsAt(f, e.lngLat.lng, e.lngLat.lat) !== false);
-    const sel = here.findIndex((f) => f.id === state.selected?.id);
-    if (sel > 0) here.unshift(...here.splice(sel, 1));
-    return here;
+    const picked = [...state.selection.keys()].reverse().flatMap((id) => here.filter((f) => f.id === id));
+    return [...picked, ...here.filter((f) => !state.selection.has(f.id))];
+  }
+  /** What a click there would act on. A plain click selects the top image
+   * alone (nothing, if it already is). Shift-click adds the top image not
+   * yet selected, so repeated shift-clicks work down through a stack; once
+   * all of them are, it takes the top one out. */
+  function clickTarget(here: Footprint[], add: boolean): Footprint | undefined {
+    if (add) return here.find((f) => !state.selection.has(f.id)) ?? here[0];
+    const top = here[0];
+    return top && !(state.selection.size === 1 && state.selection.has(top.id)) ? top : undefined;
+  }
+  // Shift-drag would draw a zoom box; shift is for adding images here.
+  map.boxZoom.disable();
+  let pointer: (Parameters<typeof imagesAt>[0] & { shift: boolean }) | null = null;
+  function hoverTarget(): void {
+    const here = pointer ? imagesAt(pointer) : [];
+    map.getCanvas().style.cursor = here.length ? 'pointer' : '';
+    // Highlight exactly what a click would act on.
+    view.setHover(clickTarget(here, !!pointer?.shift)?.id ?? null);
   }
   map.on('mousemove', (e) => {
-    const here = imagesAt(e);
-    map.getCanvas().style.cursor = here.length ? 'pointer' : '';
-    // Highlight exactly what a click would select.
-    view.setHover(here.length && here[0].id !== state.selected?.id ? here[0].id : null);
+    pointer = { point: e.point, lngLat: e.lngLat, shift: adding(e.originalEvent) };
+    hoverTarget();
   });
-  map.on('mouseout', () => view.setHover(null));
+  map.on('mouseout', () => {
+    pointer = null;
+    view.setHover(null);
+  });
+  // Pressing or letting go of shift changes what a click would do.
+  for (const type of ['keydown', 'keyup'] as const) {
+    window.addEventListener(type, (e) => {
+      if (!pointer || !['Shift', 'Meta', 'Control'].includes(e.key)) return;
+      pointer.shift = adding(e);
+      hoverTarget();
+    });
+  }
+  function pick(f: Footprint, add: boolean): void {
+    const done = add ? toggle(f) : select(f);
+    void done.then(() => {
+      if (state.selection.has(f.id)) cardCache.get(f.id)?.scrollIntoView({ block: 'nearest' });
+      hoverTarget();
+    });
+  }
   map.on('click', (e) => {
-    const here = imagesAt(e);
-    if (here.length && here[0].id !== state.selected?.id) void select(here[0]).then(revealSelected);
+    if (afterLongPress()) return;
+    const add = adding(e.originalEvent);
+    const f = clickTarget(imagesAt(e), add);
+    if (f) pick(f, add);
+  });
+  // A long press on the map is a shift-click there (see onLongPress).
+  onLongPress(map.getCanvasContainer(), (x, y) => {
+    const box = map.getCanvasContainer().getBoundingClientRect();
+    const point = { x: x - box.left, y: y - box.top };
+    const f = clickTarget(imagesAt({ point, lngLat: map.unproject([point.x, point.y]) }), true);
+    if (f) pick(f, true);
+    return !!f;
   });
   // Double-clicking an image zooms to it, like double-clicking its card
   // (the first click has already selected it). Elsewhere it zooms as usual.
+  // With shift, the two clicks have added and removed it: nothing more.
   map.on('dblclick', (e) => {
+    if (adding(e.originalEvent)) return e.preventDefault();
     const f = imagesAt(e)[0];
     if (!f) return;
     e.preventDefault();
     // After MapLibre has finished with the event, which would stop a move
     // started inside it.
     setTimeout(() => {
-      if (f.id === state.selected?.id && state.selectedBbox) zoomToSelected();
+      const only = state.selection.size === 1 ? state.selection.get(f.id) : undefined;
+      if (only?.bbox) zoomToSelected();
       else void select(f, { zoom: true }).then(revealSelected);
     });
   });
@@ -1057,7 +1220,7 @@ function returnToGlobe() {
     holdListDuringMove = false;
     globeButton.hidden = false;
     // Don't start spinning after an interrupted return.
-    if (state.selected || Math.abs(map.getZoom() - zoom) > 0.001 ||
+    if (state.selection.size || Math.abs(map.getZoom() - zoom) > 0.001 ||
         Math.abs(map.getCenter().lat - 5) > 0.001) return;
     refreshFromMap();
     spin();
@@ -1143,20 +1306,21 @@ map.on('movestart', (e) => {
   if ('originalEvent' in e && e.originalEvent) showGlobeIntro(false); // moved by hand (also without the spin)
 });
 
-/** Select the image a link names (or none), zooming to it if asked. */
+/** Select the images a link names (or none), zooming to them if asked. */
 async function selectFromUrl(p: URLSearchParams, zoom: boolean): Promise<void> {
-  const item = p.get('item');
-  const current = state.selected ? `${state.selected.collection}/${state.selected.id}` : null;
-  if (item === current) return;
-  if (!item || !item.includes('/')) return backToImages();
-  const [collection, id] = item.split('/');
-  try {
-    const info = await fetchStac(collection, id);
-    if (new URLSearchParams(location.hash.slice(1)).get('item') !== item) return;
-    await select(info.footprint, { zoom });
-  } catch (err) {
-    console.warn('Could not restore selected item', err);
-  }
+  const wanted = p.getAll('item').filter((item) => item.includes('/'));
+  const key = (f: Footprint) => `${f.collection}/${f.id}`;
+  const current = new Map(selectedImages().map((f) => [key(f), f]));
+  if (wanted.join('\n') === [...current.keys()].join('\n')) return;
+  if (!wanted.length) return backToImages();
+  const found = await Promise.allSettled(wanted.map(async (item) => {
+    const [collection, id] = item.split('/');
+    return current.get(item) ?? (await fetchStac(collection, id)).footprint;
+  }));
+  if (new URLSearchParams(location.hash.slice(1)).getAll('item').join('\n') !== wanted.join('\n')) return;
+  for (const r of found) if (r.status === 'rejected') console.warn('Could not restore selected item', r.reason);
+  const fs = found.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+  if (fs.length) await setSelection(fs, { zoom, history: 'replace' });
 }
 
 // Debug handle.

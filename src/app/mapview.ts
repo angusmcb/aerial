@@ -1,5 +1,5 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
-// the one selected image (a 512 px placeholder, then TiTiler tiles).
+// the selected images (each a 512 px placeholder, then TiTiler tiles).
 import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
@@ -57,11 +57,14 @@ export interface MapView {
   ready: Promise<void>;
   preconnectBasemap(): void;
   warmBasemap(bbox: LngLatBoundsLike, maxZoom: number): void;
-  warmBuildings(bbox: Bbox, maxZoom: number): void;
+  warmBuildings(imageId: string, bbox: Bbox, maxZoom: number): void;
   warmImagery(f: Footprint, bbox: Bbox, nodata: boolean, maxZoom: number): void;
   warmTiles(f: Footprint, bbox: Bbox | undefined, nodata: boolean, max?: number): void;
   setFilters(f: Filters): void;
-  setSelected(f: Footprint | null, opts?: { bbox?: Bbox; nodata?: boolean }): void;
+  /** Show an image on top of the others; with `keep`, images not in it go once this one is drawn. */
+  showImage(f: Footprint, opts?: { bbox?: Bbox; nodata?: boolean }, keep?: string[]): void;
+  /** Take every image not in `keep` off the map now. */
+  hideImages(keep: string[]): void;
   setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void;
   setHover(id: string | null): void;
   setDuplicates(ids: string[]): void;
@@ -71,8 +74,9 @@ export interface MapView {
   /** exact: footprints containing the point; near: dots within a few px. */
   footprintsAt(point: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] };
   previewLoaded(): boolean;
-  /** Detected buildings over the selected image (a TileJSON URL), or none. */
-  setBuildings(tilejson: string | null, visible: boolean): void;
+  /** Detected buildings over a selected image (a TileJSON URL), or none. */
+  setBuildings(imageId: string, tilejson: string | null): void;
+  setBuildingsVisible(visible: boolean): void;
 }
 
 // The regular weight, drawn from the system font when the build inlined the
@@ -240,12 +244,13 @@ export function createMapView(container: string, start: { center: [number, numbe
     });
   }
 
-  function warmBuildings(bbox: Bbox, maxZoom: number): void {
-    const source = map.getSource<VectorTileSource>('bld');
+  function warmBuildings(imageId: string, bbox: Bbox, maxZoom: number): void {
+    const id = buildings.get(imageId)?.source;
+    const source = id ? map.getSource<VectorTileSource>(id) : undefined;
     const landing = source && landingView(bbox, maxZoom);
     if (!source || !landing) return;
     const warm = () => {
-      if (map.getSource('bld') !== source || source.tiles?.length !== 1 || source.scheme === 'tms') return;
+      if (map.getSource(id!) !== source || source.tiles?.length !== 1 || source.scheme === 'tms') return;
       warmLandingTiles(landing, {
         template: source.tiles[0], tileSize: 512, minZoom: source.minzoom, maxZoom: source.maxzoom, bounds: source.bounds,
       });
@@ -254,8 +259,8 @@ export function createMapView(container: string, start: { center: [number, numbe
     else source.once('data', warm); // Reuse the TileJSON MapLibre is already loading.
   }
   // Credits sit behind the (i) button until clicked. The basemap's own
-  // credit comes from its style; the shown image's provider and licence are
-  // added while an image is selected (most imagery is CC BY).
+  // credit comes from its style; the shown images' providers and licences
+  // are added while they are selected (most imagery is CC BY).
   let attribution: AttributionControl | null = null;
   let credit = '\u0000';
   function setAttribution(extra: string[]): void {
@@ -338,8 +343,9 @@ export function createMapView(container: string, start: { center: [number, numbe
     alignLabels();
   });
   let hoverId: string | null = null;
-  let current: string | null = null; // source/layer id of the selected image's tiles
-  let thumbFor: string | null = null; // which preview the placeholder belongs to
+  /** The selected images on the map, bottom to top. */
+  interface Shown { f: Footprint; source: string; thumb: string | null; covered: boolean; outgoing?: Shown }
+  const shown = new Map<string, Shown>();
   let seq = 0;
 
   // A source can be gone by the time an event about it arrives (quick
@@ -347,15 +353,20 @@ export function createMapView(container: string, start: { center: [number, numbe
   const loaded = (id: string | null) => !!id && !!map.getSource(id) && map.isSourceLoaded(id);
   const firstSymbol = () => map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
 
-  // The placeholder's edge pixels blend image and nodata into a dark rim that
+  // A placeholder's edge pixels blend image and nodata into a dark rim that
   // sticks out past the sharp tiles, so it shows only until they have loaded.
-  function syncThumb(): void {
-    if (!map.getLayer('thumb')) return;
-    const tilesReady = map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(current);
-    map.setLayoutProperty('thumb', 'visibility', thumbFor && thumbFor === current && !tilesReady ? 'visible' : 'none');
+  function syncThumbs(): void {
+    for (const s of shown.values()) {
+      if (!s.thumb || !map.getLayer(s.thumb)) continue;
+      const tilesReady = map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(s.source);
+      const visibility = tilesReady ? 'none' : 'visible';
+      if (map.getLayoutProperty(s.thumb, 'visibility') !== visibility) map.setLayoutProperty(s.thumb, 'visibility', visibility);
+    }
   }
-  map.on('idle', syncThumb);
-  map.on('sourcedata', (e) => e.sourceId === current && syncThumb());
+  map.on('idle', syncThumbs);
+  map.on('sourcedata', (e) => {
+    if (e.sourceId?.startsWith('preview-')) syncThumbs();
+  });
 
   // On 'style.load' rather than 'load': the latter waits until the basemap
   // has finished drawing, which held the footprints back by a second.
@@ -373,10 +384,6 @@ export function createMapView(container: string, start: { center: [number, numbe
         promoteId: { [FOOTPRINT_LAYER]: '_id' },
       });
 
-      // Imagery sits under the basemap labels.
-      map.addSource('thumb', { type: 'image', url: blankPng(), coordinates: [[0, 0.0001], [0.0001, 0.0001], [0.0001, 0], [0, 0]] });
-      map.addLayer({ id: 'thumb', type: 'raster', source: 'thumb', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 } }, firstSymbol());
-
       // Layer order, bottom to top: footprint outlines and dots, the
       // placeholder and previews, the hovered outline, basemap labels.
       // Outlines sit under the imagery so neighbours don't draw lines across
@@ -384,22 +391,22 @@ export function createMapView(container: string, start: { center: [number, numbe
       // its own edge shows where it is (and rectangles never match it).
       const fp = { source: 'footprints', 'source-layer': FOOTPRINT_LAYER } as const;
       const hover = ['boolean', ['feature-state', 'hover'], false] as ExpressionSpecification;
-      const below = 'thumb';
-      const labels = firstSymbol(); // before fp-dot, itself a symbol layer
+      // Imagery is added later, under the first symbol layer (fp-dot).
+      const below = firstSymbol();
       // Invisible and unfiltered: lets the list say how many images the filters hide.
       map.addLayer({ id: 'fp-all', type: 'fill', ...fp, paint: { 'fill-opacity': 0 } }, below);
       // Transparent: for hit-testing and the list query. Any tint here stacks
       // across overlapping footprints and veils the imagery.
       map.addLayer({ id: 'fp-fill', type: 'fill', ...fp, paint: { 'fill-color': LINE, 'fill-opacity': 0 } }, below);
       map.addLayer(
-        { id: 'fp-line', type: 'line', ...fp, paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': lineOpacity(null) } },
+        { id: 'fp-line', type: 'line', ...fp, paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': lineOpacity([]) } },
         below,
       );
       // True outlines traced from each prefetched placeholder; the image's
       // rectangle in fp-line hides then (feature-state "shaped").
       map.addSource('shapes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, promoteId: '_id' });
       map.addLayer(
-        { id: 'shape-line', type: 'line', source: 'shapes', paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': shapeOpacity(null) } },
+        { id: 'shape-line', type: 'line', source: 'shapes', paint: { 'line-color': LINE, 'line-width': ['case', hover, 2.5, 1], 'line-opacity': shapeOpacity([]) } },
         below,
       );
       map.addImage('dot', dotImage(), { sdf: true, pixelRatio: 2 });
@@ -416,7 +423,6 @@ export function createMapView(container: string, start: { center: [number, numbe
         },
         below,
       );
-      void labels;
       resolve();
     }),
   );
@@ -426,61 +432,82 @@ export function createMapView(container: string, start: { center: [number, numbe
     for (const id of ['fp-fill', 'fp-line', 'fp-dot', 'shape-line']) map.setFilter(id, filter);
   }
 
-  function removePreview(id: string | null): void {
-    if (!id) return;
-    if (map.getLayer(id)) map.removeLayer(id);
-    if (map.getSource(id)) map.removeSource(id);
+  function dropLayers(s: { source: string; thumb: string | null }): void {
+    for (const id of [s.thumb, s.source]) {
+      if (!id) continue;
+      if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(id)) map.removeSource(id);
+    }
   }
 
-  /**
-   * Switching images without a blank frame: the new image's tiles go in a new
-   * source on top, with its placeholder just under them, and the old image
-   * stays until the placeholder or the new tiles are on screen.
-   */
   function imageCredit(f: Footprint): string {
     const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
     const licence = f.license ? ` (${esc(f.license)})` : '';
     return `Imagery © ${esc(f.provider)}${licence}`;
   }
+  function updateCredits(): void {
+    setAttribution([...new Set([...shown.values()].map((s) => imageCredit(s.f)))]);
+  }
 
-  // The selected image's outline is hidden only once its image is on screen
+  // A selected image's outline is hidden only once its image is on screen
   // (placeholder or tiles): hidden on click, it left an empty gap of about a
   // second while the preview was fetched and cleaned. An image that never
   // draws (an empty or damaged file) keeps its outline.
-  let selectedId: string | null = null;
-  let coveredId: string | null = null;
-  function setOutlines(hiddenId: string | null): void {
-    map.setPaintProperty('fp-line', 'line-opacity', lineOpacity(hiddenId));
-    map.setPaintProperty('shape-line', 'line-opacity', shapeOpacity(hiddenId));
-  }
-  function markCovered(): void {
-    if (!selectedId || coveredId === selectedId) return;
-    coveredId = selectedId;
-    setOutlines(selectedId);
+  let outlinesFor = '\u0000';
+  function setOutlines(): void {
+    const ids = [...shown.values()].filter((s) => s.covered).map((s) => s.f.id);
+    if (ids.join('\n') === outlinesFor) return;
+    outlinesFor = ids.join('\n');
+    map.setPaintProperty('fp-line', 'line-opacity', lineOpacity(ids));
+    map.setPaintProperty('shape-line', 'line-opacity', shapeOpacity(ids));
   }
   map.on('sourcedata', (e) => {
-    if (!current || !selectedId) return;
-    const thumbUp = e.sourceId === 'thumb' && thumbFor === current && map.isSourceLoaded('thumb');
-    // Below PREVIEW_MIN_ZOOM the tile source has nothing to load, so "loaded" means nothing.
-    const tilesUp = e.sourceId === current && map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(current);
-    if (thumbUp || tilesUp) markCovered();
+    let changed = false;
+    for (const s of shown.values()) {
+      if (s.covered) continue;
+      const thumbUp = !!s.thumb && e.sourceId === s.thumb && map.isSourceLoaded(s.thumb);
+      // Below PREVIEW_MIN_ZOOM the tile source has nothing to load, so "loaded" means nothing.
+      const tilesUp = e.sourceId === s.source && map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(s.source);
+      if (thumbUp || tilesUp) changed = s.covered = true;
+    }
+    if (changed) setOutlines();
   });
 
-  function setSelected(f: Footprint | null, opts: { bbox?: Bbox; nodata?: boolean } = {}): void {
-    setAttribution(f ? [imageCredit(f)] : []);
-    // Re-selecting the image on screen (a new stretch) keeps it covered.
-    if ((f?.id ?? null) !== selectedId) {
-      selectedId = f?.id ?? null;
-      coveredId = null;
-      setOutlines(null);
+  /**
+   * Layer order, per selected image from the bottom of the stack: its
+   * placeholder, its tiles, the tiles it is replacing (a new stretch) until
+   * they go, then its buildings. So each image's buildings are clamped to it:
+   * an image higher up covers the buildings of those under it where they
+   * overlap, and shows them only through its own nodata. Buildings of an
+   * image whose tiles aren't on the map yet go on top until they are.
+   */
+  function restack(): void {
+    const top = firstSymbol();
+    const move = (id: string | null | undefined) => {
+      if (id && map.getLayer(id)) map.moveLayer(id, top);
+    };
+    const placed = new Set<string>();
+    for (const s of shown.values()) {
+      move(s.thumb);
+      move(s.source);
+      move(s.outgoing?.thumb);
+      move(s.outgoing?.source);
+      const b = buildings.get(s.f.id);
+      if (b) buildingLayers(b.source).forEach(move);
+      placed.add(s.f.id);
     }
-    const old = current;
-    if (!f) {
-      removePreview(old);
-      current = thumbFor = null;
-      syncThumb();
-      return;
-    }
+    for (const [id, b] of buildings) if (!placed.has(id)) buildingLayers(b.source).forEach(move);
+  }
+
+  /**
+   * Show an image on top of the others (or show it again, with a new
+   * stretch). Its tiles go in a new source, with its placeholder just under
+   * them; what it replaces (its own earlier source, and any image not in
+   * `keep`) stays until the placeholder or the new tiles are on screen, so
+   * switching images never shows a blank frame.
+   */
+  function showImage(f: Footprint, opts: { bbox?: Bbox; nodata?: boolean } = {}, keep?: string[]): void {
+    const old = shown.get(f.id);
     const id = `preview-${++seq}`;
     const lat = opts.bbox ? (opts.bbox[1] + opts.bbox[3]) / 2 : map.getCenter().lat;
     map.addSource(id, {
@@ -491,28 +518,47 @@ export function createMapView(container: string, start: { center: [number, numbe
       maxzoom: nativeZoom(f.gsd, lat),
       ...(opts.bbox ? { bounds: opts.bbox } : {}),
     });
-    map.moveLayer('thumb', firstSymbol());
     map.addLayer({ id, type: 'raster', source: id }, firstSymbol());
-    raiseBuildings();
-    current = id;
-    thumbFor = null;
+    // A new image goes on top; the same image again (a new stretch) keeps
+    // its place in the stack, just under its old layers until they go, and
+    // stays covered.
+    const next: Shown = { f, source: id, thumb: null, covered: !!old?.covered, outgoing: old };
+    const stale = keep ? [...shown.values()].filter((s) => s !== old && !keep.includes(s.f.id)) : [];
+    for (const s of stale) shown.delete(s.f.id);
+    shown.set(f.id, next); // a Map keeps an existing key's position
+    if (old) stale.push(old);
     if (opts.bbox) setPlaceholder(f, opts.bbox, opts.nodata ?? true);
-    if (old) retireWhenCovered(old, id);
-    syncThumb();
+    restack();
+    if (stale.length) retireWhenCovered(stale, next);
+    updateCredits();
+    setOutlines();
+    syncThumbs();
   }
 
-  function retireWhenCovered(old: string, next: string): void {
+  /** Take every image not in `keep` off the map at once. */
+  function hideImages(keep: string[]): void {
+    for (const [id, s] of shown) {
+      if (keep.includes(id)) continue;
+      shown.delete(id);
+      dropLayers(s);
+    }
+    updateCredits();
+    setOutlines();
+  }
+
+  function retireWhenCovered(stale: Shown[], next: Shown): void {
     const done = () => {
       map.off('sourcedata', check);
       clearTimeout(timer);
       // A visibility event can fire while MapLibre iterates its sources.
-      // Let that update finish before deleting the retired source.
-      queueMicrotask(() => removePreview(old));
+      // Let that update finish before deleting the retired sources.
+      queueMicrotask(() => stale.forEach(dropLayers));
+      if (next.outgoing && stale.includes(next.outgoing)) next.outgoing = undefined;
     };
     const check = (e: { sourceId?: string }) => {
-      if (current !== next) return done(); // superseded by a later click
-      const thumbUp = e.sourceId === 'thumb' && thumbFor === next && map.isSourceLoaded('thumb');
-      const tilesUp = e.sourceId === next && loaded(next);
+      if (shown.get(next.f.id) !== next) return done(); // superseded by a later click
+      const thumbUp = !!next.thumb && e.sourceId === next.thumb && map.isSourceLoaded(next.thumb);
+      const tilesUp = e.sourceId === next.source && loaded(next.source);
       if (thumbUp || tilesUp) done();
     };
     map.on('sourcedata', check);
@@ -520,67 +566,83 @@ export function createMapView(container: string, start: { center: [number, numbe
   }
 
   // ---------- detected buildings ----------
-  // Drawn over the imagery, under the labels: a light fill so the roofs show
-  // through, and a magenta outline, a colour imagery almost never has.
+  // Drawn over their own image (see restack), under the labels: a light fill
+  // so the roofs show through, and a magenta outline, a colour imagery
+  // almost never has. One source per selected image that has buildings.
   const BUILDING = '#ff1fd2';
-  const buildingLayers = ['bld-coverage', 'bld-fill', 'bld-line'];
-  let buildingsUrl: string | null = null;
-  let buildingsVisible = false;
-  function raiseBuildings(): void {
-    for (const id of buildingLayers) if (map.getLayer(id)) map.moveLayer(id, firstSymbol());
-  }
-  function setBuildings(tilejson: string | null, visible: boolean): void {
-    buildingsVisible = visible;
-    if (tilejson !== buildingsUrl) {
-      for (const id of buildingLayers) if (map.getLayer(id)) map.removeLayer(id);
-      if (map.getSource('bld')) map.removeSource('bld');
-      buildingsUrl = tilejson;
-      if (tilejson) {
-        // The TileJSON gives the archive's own zooms; MapLibre overzooms past its last.
-        map.addSource('bld', { type: 'vector', url: tilejson });
-        const source = map.getSource<VectorTileSource>('bld')!;
-        // Older archives only contain building outlines. Reuse the metadata
-        // MapLibre fetched to add the overview layer where it is available.
-        source.once('data', () => {
-          if (map.getSource('bld') !== source || !source.vectorLayerIds?.includes('coverage')) return;
-          map.addLayer({
-            id: 'bld-coverage',
-            type: 'fill',
-            source: 'bld',
-            'source-layer': 'coverage',
-            layout: { visibility: buildingsVisible ? 'visible' : 'none' },
-            paint: {
-              'fill-color': BUILDING,
-              'fill-antialias': false,
-              // Sparse detections can round to a fraction of zero in occupied cells.
-              'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.25, 0.02, 0.6, 0.15, 0.85],
-            },
-          }, 'bld-fill');
-        });
-        const src = { source: 'bld', 'source-layer': 'buildings' } as const;
-        map.addLayer({ id: 'bld-fill', type: 'fill', ...src, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
-        map.addLayer(
-          {
-            id: 'bld-line',
-            type: 'line',
-            ...src,
-            paint: { 'line-color': BUILDING, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 18, 2] },
-          },
-          firstSymbol(),
-        );
-      }
+  const buildings = new Map<string, { url: string; source: string }>(); // image id ->
+  let buildingsVisible = true;
+  const buildingLayers = (source: string) => [`${source}-coverage`, `${source}-fill`, `${source}-line`];
+  function setBuildings(imageId: string, tilejson: string | null): void {
+    const old = buildings.get(imageId);
+    if ((old?.url ?? null) === tilejson) return;
+    if (old) {
+      for (const id of buildingLayers(old.source)) if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(old.source)) map.removeSource(old.source);
+      buildings.delete(imageId);
     }
-    for (const id of buildingLayers) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+    if (!tilejson) return;
+    const id = `bld-${++seq}`;
+    const [coverage, fill, line] = buildingLayers(id);
+    buildings.set(imageId, { url: tilejson, source: id });
+    const layout = { visibility: buildingsVisible ? 'visible' : 'none' } as const;
+    // The TileJSON gives the archive's own zooms; MapLibre overzooms past its last.
+    map.addSource(id, { type: 'vector', url: tilejson });
+    const source = map.getSource<VectorTileSource>(id)!;
+    // Older archives only contain building outlines. Reuse the metadata
+    // MapLibre fetched to add the overview layer where it is available.
+    source.once('data', () => {
+      if (map.getSource(id) !== source || !source.vectorLayerIds?.includes('coverage') || !map.getLayer(fill)) return;
+      map.addLayer({
+        id: coverage,
+        type: 'fill',
+        source: id,
+        'source-layer': 'coverage',
+        layout: { visibility: buildingsVisible ? 'visible' : 'none' },
+        paint: {
+          'fill-color': BUILDING,
+          'fill-antialias': false,
+          // Sparse detections can round to a fraction of zero in occupied cells.
+          'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.25, 0.02, 0.6, 0.15, 0.85],
+        },
+      }, fill);
+    });
+    const src = { source: id, 'source-layer': 'buildings' } as const;
+    map.addLayer({ id: fill, type: 'fill', ...src, layout, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
+    map.addLayer(
+      {
+        id: line,
+        type: 'line',
+        ...src,
+        layout,
+        paint: { 'line-color': BUILDING, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 18, 2] },
+      },
+      firstSymbol(),
+    );
+    restack();
+  }
+  function setBuildingsVisible(visible: boolean): void {
+    buildingsVisible = visible;
+    for (const { source } of buildings.values())
+      for (const id of buildingLayers(source)) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
   }
 
   /** A 512 px whole-image render, warped to Web Mercator so it fits the bbox. */
   function setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void {
-    if (!current) return;
-    const [w, s, e, n] = bbox;
-    const src = map.getSource('thumb') as unknown as { updateImage(o: { url: string; coordinates: number[][] }): void };
-    src.updateImage({ url: cleaned(previewUrl(f, 512, true, nodata)), coordinates: [[w, n], [e, n], [e, s], [w, s]] });
-    thumbFor = current;
-    syncThumb();
+    const s = shown.get(f.id);
+    if (!s) return;
+    const [w, south, e, n] = bbox;
+    const url = cleaned(previewUrl(f, 512, true, nodata));
+    const coordinates: [[number, number], [number, number], [number, number], [number, number]] = [[w, n], [e, n], [e, south], [w, south]];
+    const existing = s.thumb && map.getSource(s.thumb);
+    if (existing) {
+      (existing as unknown as { updateImage(o: { url: string; coordinates: number[][] }): void }).updateImage({ url, coordinates });
+    } else {
+      s.thumb = `thumb-${++seq}`;
+      map.addSource(s.thumb, { type: 'image', url, coordinates });
+      map.addLayer({ id: s.thumb, type: 'raster', source: s.thumb, paint: { 'raster-fade-duration': 0 } }, s.source);
+    }
+    syncThumbs();
   }
 
   function setHover(id: string | null): void {
@@ -762,7 +824,6 @@ export function createMapView(container: string, start: { center: [number, numbe
     warmImagery,
     warmTiles,
     setFilters,
-    setSelected,
     setPlaceholder,
     setHover,
     setDuplicates,
@@ -770,8 +831,11 @@ export function createMapView(container: string, start: { center: [number, numbe
     visibleFootprints,
     countVisibleFootprints,
     footprintsAt,
-    previewLoaded: () => !current || loaded(current),
+    previewLoaded: () => [...shown.values()].every((s) => loaded(s.source)),
+    showImage,
+    hideImages,
     setBuildings,
+    setBuildingsVisible,
   };
 }
 
@@ -833,14 +897,14 @@ function globeTextSize(size: unknown, minzoom: number): { size: ExpressionSpecif
 const SHAPED = ['boolean', ['feature-state', 'shaped'], false] as ExpressionSpecification;
 const HOVER = ['boolean', ['feature-state', 'hover'], false] as ExpressionSpecification;
 
-/** All outlines sit under the imagery; the selected image has none. */
-function shapeOpacity(selectedId: string | null): ExpressionSpecification {
-  if (!selectedId) return ['case', DUP, 0, HOVER, 1, 0.8];
-  return ['case', DUP, 0, ['==', ['get', '_id'], selectedId], 0, HOVER, 1, 0.4];
+/** All outlines sit under the imagery; the selected images (once drawn) have none. */
+function shapeOpacity(selectedIds: string[]): ExpressionSpecification {
+  if (!selectedIds.length) return ['case', DUP, 0, HOVER, 1, 0.8];
+  return ['case', DUP, 0, ['in', ['get', '_id'], ['literal', selectedIds]], 0, HOVER, 1, 0.4];
 }
 
-function lineOpacity(selectedId: string | null): ExpressionSpecification {
-  return ['case', DUP, 0, SHAPED, 0, shapeOpacity(selectedId)];
+function lineOpacity(selectedIds: string[]): ExpressionSpecification {
+  return ['case', DUP, 0, SHAPED, 0, shapeOpacity(selectedIds)];
 }
 
 /** Lng/lat extent of a (tile-clipped) geometry, merged into `into`. */
@@ -871,8 +935,4 @@ function dotImage(): ImageData {
   c.arc(size / 2, size / 2, size / 2 - 1, 0, Math.PI * 2);
   c.fill();
   return c.getImageData(0, 0, size, size);
-}
-
-function blankPng(): string {
-  return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 }
