@@ -523,18 +523,40 @@ export function createMapView(container: string, start: { center: [number, numbe
   // Drawn over the imagery, under the labels: a light fill so the roofs show
   // through, and a magenta outline, a colour imagery almost never has.
   const BUILDING = '#ff1fd2';
+  const buildingLayers = ['bld-coverage', 'bld-fill', 'bld-line'];
   let buildingsUrl: string | null = null;
+  let buildingsVisible = false;
   function raiseBuildings(): void {
-    for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.moveLayer(id, firstSymbol());
+    for (const id of buildingLayers) if (map.getLayer(id)) map.moveLayer(id, firstSymbol());
   }
   function setBuildings(tilejson: string | null, visible: boolean): void {
+    buildingsVisible = visible;
     if (tilejson !== buildingsUrl) {
-      for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.removeLayer(id);
+      for (const id of buildingLayers) if (map.getLayer(id)) map.removeLayer(id);
       if (map.getSource('bld')) map.removeSource('bld');
       buildingsUrl = tilejson;
       if (tilejson) {
         // The TileJSON gives the archive's own zooms; MapLibre overzooms past its last.
         map.addSource('bld', { type: 'vector', url: tilejson });
+        const source = map.getSource<VectorTileSource>('bld')!;
+        // Older archives only contain building outlines. Reuse the metadata
+        // MapLibre fetched to add the overview layer where it is available.
+        source.once('data', () => {
+          if (map.getSource('bld') !== source || !source.vectorLayerIds?.includes('coverage')) return;
+          map.addLayer({
+            id: 'bld-coverage',
+            type: 'fill',
+            source: 'bld',
+            'source-layer': 'coverage',
+            layout: { visibility: buildingsVisible ? 'visible' : 'none' },
+            paint: {
+              'fill-color': BUILDING,
+              'fill-antialias': false,
+              // Sparse detections can round to a fraction of zero in occupied cells.
+              'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.25, 0.02, 0.6, 0.15, 0.85],
+            },
+          }, 'bld-fill');
+        });
         const src = { source: 'bld', 'source-layer': 'buildings' } as const;
         map.addLayer({ id: 'bld-fill', type: 'fill', ...src, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
         map.addLayer(
@@ -548,7 +570,7 @@ export function createMapView(container: string, start: { center: [number, numbe
         );
       }
     }
-    for (const id of ['bld-fill', 'bld-line']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+    for (const id of buildingLayers) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
   }
 
   /** A 512 px whole-image render, warped to Web Mercator so it fits the bbox. */
