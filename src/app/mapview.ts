@@ -29,7 +29,7 @@ const IMAGE_FIT_PADDING = 60;
 const DOT_BELOW_PX = 10;
 
 type Bbox = [number, number, number, number];
-type LandingView = { center: MercatorCoordinate; zoom: number };
+type LandingView = { center: MercatorCoordinate; zoom: number; flat: boolean };
 type LandingTileSource = { template: string; tileSize: 256 | 512; minZoom: number; maxZoom: number; bounds?: Bbox };
 
 // (Without its source-map comment, which from a blob can only 404.)
@@ -175,10 +175,10 @@ export function createMapView(container: string, start: { center: [number, numbe
   function landingView(bbox: LngLatBoundsLike, maxZoom: number): LandingView | null {
     if (map.getPitch() || map.getRoll() || Object.values(map.getPadding()).some(Boolean)) return null;
     const camera = map.cameraForBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom });
-    // At z12 the globe has flattened. The destination viewport is then a
-    // rectangle in Mercator coordinates, even when the flight starts on the globe.
-    if (!camera?.center || camera.zoom === undefined || camera.zoom < 12) return null;
-    return { center: MercatorCoordinate.fromLngLat(LngLat.convert(camera.center).wrap()), zoom: camera.zoom };
+    if (!camera?.center || camera.zoom === undefined) return null;
+    // MapLibre's globe becomes flat at z12. Below that, the viewport
+    // edges cannot be predicted using a Mercator rectangle.
+    return { center: MercatorCoordinate.fromLngLat(LngLat.convert(camera.center).wrap()), zoom: camera.zoom, flat: camera.zoom >= 12 };
   }
 
   const warmedLandingTiles = new Set<string>();
@@ -191,19 +191,22 @@ export function createMapView(container: string, start: { center: [number, numbe
     const y = landing.center.y * tiles;
     const tilePixels = 512 * 2 ** (landing.zoom - z);
     const { clientWidth, clientHeight } = map.getCanvas();
-    const halfWidth = clientWidth / (2 * tilePixels);
-    const halfHeight = clientHeight / (2 * tilePixels);
+    // On the globe, warm only the tile containing the landing center.
+    const halfWidth = landing.flat ? clientWidth / (2 * tilePixels) : 0;
+    const halfHeight = landing.flat ? clientHeight / (2 * tilePixels) : 0;
     const [west, south, east, north] = source.bounds ?? [-180, -85.051129, 180, 85.051129];
     if (west > east) return;
     const nw = MercatorCoordinate.fromLngLat([west, north]);
     const se = MercatorCoordinate.fromLngLat([east, south]);
     const minCol = Math.floor(nw.x * tiles), maxCol = Math.ceil(se.x * tiles);
     const minRow = Math.max(0, Math.floor(nw.y * tiles)), maxRow = Math.min(tiles, Math.ceil(se.y * tiles));
+    const lastCol = landing.flat ? Math.ceil(x + halfWidth) - 1 : Math.floor(x);
+    const lastRow = landing.flat ? Math.ceil(y + halfHeight) - 1 : Math.floor(y);
     const visible: { col: number; row: number; distance: number }[] = [];
-    for (let col = Math.floor(x - halfWidth); col < x + halfWidth; col++) {
+    for (let col = Math.floor(x - halfWidth); col <= lastCol; col++) {
       const wrapped = (col + tiles) % tiles;
       if (wrapped < minCol || wrapped >= maxCol) continue;
-      for (let row = Math.max(minRow, Math.floor(y - halfHeight)); row < Math.min(maxRow, y + halfHeight); row++) {
+      for (let row = Math.max(minRow, Math.floor(y - halfHeight)); row <= Math.min(maxRow - 1, lastRow); row++) {
         visible.push({ col: wrapped, row, distance: Math.hypot(col + 0.5 - x, row + 0.5 - y) });
       }
     }
@@ -223,12 +226,12 @@ export function createMapView(container: string, start: { center: [number, numbe
     const source = typeof basemapStyle === 'string' ? undefined : basemapStyle.sources.openmaptiles;
     if (source?.type !== 'vector' || source.tiles?.length !== 1 || source.scheme === 'tms') return;
     const landing = landingView(bbox, maxZoom);
-    if (landing) warmLandingTiles(landing, { template: source.tiles[0], tileSize: 512, minZoom: source.minzoom ?? 0, maxZoom: source.maxzoom ?? 22 });
+    if (landing?.flat) warmLandingTiles(landing, { template: source.tiles[0], tileSize: 512, minZoom: source.minzoom ?? 0, maxZoom: source.maxzoom ?? 22 });
   }
 
   function warmImagery(f: Footprint, bbox: Bbox, nodata: boolean, maxZoom: number): void {
     const landing = landingView(bbox, maxZoom);
-    if (landing) warmLandingTiles(landing, {
+    if (landing?.flat) warmLandingTiles(landing, {
       template: tileUrl(f, nodata),
       tileSize: 256,
       minZoom: PREVIEW_MIN_ZOOM,

@@ -1,6 +1,6 @@
 // Buildings detected in the imagery: a STAC catalogue with one item per
 // source image, at collections/{collection}/items/{item_id}.json using the
-// source's own IDs, each with a PMTiles asset (layer "buildings", z12-16).
+// source's own IDs, each with a PMTiles asset (layer "buildings").
 // Items with zero detections have no PMTiles asset. The map reads the
 // archive's tiles from the edge Worker (EDGE_TILES), which serves the same
 // bucket as z/x/y tiles, rather than the PMTiles file itself.

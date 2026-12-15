@@ -288,7 +288,7 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
   state.selected = f;
   state.selectedBbox = f ? items.cachedBbox(f) ?? null : null;
   shownId = null;
-  // Asked now, in parallel with the rest; drawn once the image is.
+  // The buildings overlay can load independently of the imagery preview.
   const buildings = f ? buildingsFor(f) : null;
   if (changed) {
     state.buildings = null;
@@ -302,18 +302,15 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
     writeUrl(urlMode);
     return;
   }
-  let imageReady = false;
   void buildings!.then((b) => {
     showBuildingCount(f, b);
     if (token !== selectSeq) return;
     state.buildings = b;
-    // Load the TileJSON immediately. Show the overlay once the new image
-    // can replace the previous preview.
-    view.setBuildings(b?.tilejson ?? null, imageReady && state.showBuildings);
-    if (opts.zoom && (!imageReady || flyingToSelected) && state.showBuildings && state.selectedBbox) {
+    view.setBuildings(b?.tilejson ?? null, state.showBuildings);
+    if (flyingToSelected && state.showBuildings && state.selectedBbox) {
       view.warmBuildings(state.selectedBbox, IMAGE_ZOOM_LIMIT);
     }
-    if (imageReady) renderBuildingsChip();
+    renderBuildingsChip();
   });
   writeUrl(urlMode);
   renderSidebar(); // the card is marked at once; the image follows
@@ -340,9 +337,6 @@ async function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promi
   state.selectedNodata = nodata;
   view.setSelected(f, { bbox: state.selectedBbox ?? undefined, nodata });
   shownId = f.id;
-  imageReady = true;
-  view.setBuildings(state.buildings?.tilejson ?? null, state.showBuildings);
-  renderBuildingsChip();
   preloadNeighbours(f);
   renderSidebar();
   if (opts.zoom) zoomToSelected();
