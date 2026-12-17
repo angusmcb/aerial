@@ -44,13 +44,14 @@ export function titilerTiles(id: string, bust?: string): string {
  * whole response again. Safe here: a TiTiler URL names the item and every
  * render setting, and an OAM file doesn't change under its ID. A cached
  * error (TiTiler's 500s carry the same max-age) is asked for again rather
- * than replayed; 404 and 204 (a tile outside the image) are answers.
+ * than replayed; 4xx answers (404: a tile outside the image) are kept.
  * Other URLs are fetched as usual.
  */
 export async function titilerFetch(url: string, init: RequestInit = {}): Promise<Response> {
   if (!url.startsWith(TITILER_URL)) return fetch(url, init);
   const r = await fetch(url, { ...init, cache: 'force-cache' });
-  if (r.ok || r.status === 404 || r.status === 204) return r;
+  // 4xx (a 404 tile outside the image, a 400 for a bad request) are answers.
+  if (r.ok || r.status < 500) return r;
   void r.body?.cancel();
   return fetch(url, { ...init, cache: 'reload' });
 }

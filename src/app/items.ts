@@ -352,9 +352,14 @@ async function warm(f: Footprint, publish: (c: Promise<OffscreenCanvas>) => void
   // 16-bit stretch, palette); then this guess is dropped and the
   // placeholder asked for again. Saves /info's round trip (~0.4 s cold) on
   // every other image.
-  const guessUrl = previewUrl(f, 512, true, staticNodata(f));
+  // Not for an item whose own render settings pick bands (bidx): TiTiler's
+  // STAC endpoints ignore bidx, so the guess draws every band and fails
+  // (400, "Could not encode array of shape (4,…)"); /info turns it into an
+  // expression.
+  const guessable = !/(^|&)bidx=/.test(f.renderParams ?? '');
+  const guessUrl = guessable ? previewUrl(f, 512, true, staticNodata(f)) : '';
   const guess = new AbortController();
-  const early = fetchPreview(f, guessUrl, guess.signal);
+  const early = guessable ? fetchPreview(f, guessUrl, guess.signal) : Promise.reject(new Error('no guess'));
   early.catch(() => undefined);
   const nodata = await nodataFor(f, 15_000);
   const url = previewUrl(f, 512, true, nodata);
