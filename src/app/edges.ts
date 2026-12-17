@@ -388,8 +388,10 @@ const io = new IntersectionObserver(
     }
   },
   // Relative to the sidebar's scrolling list (a margin on the window would
-  // not reach cards scrolled out of the list): start about 15 cards ahead.
-  { root: document.getElementById('content'), rootMargin: '1400px 0px' },
+  // not reach cards scrolled out of the list): the cards on screen and about
+  // two more, since each card's thumbnail starts its image's whole prefetch
+  // (items.ts). Was 1400 px, about 15 cards ahead.
+  { root: document.getElementById('content'), rootMargin: '200px 0px' },
 );
 
 export function observeCleanImages(root: ParentNode): void {

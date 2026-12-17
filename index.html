@@ -3,6 +3,11 @@
   <head>
     <meta name="viewport" content="width=device-width, initial-scale=1.0, interactive-widget=resizes-content" />
     <title>Angus's Aerial Map and Building Detection</title>
+    <!-- Connections the first second needs, opened while the page loads:
+         the edge worker (newest list, previews, footprints) and TiTiler
+         (map tiles of a picked image). Both are fetched in CORS mode. -->
+    <link rel="preconnect" href="https://edge.angusmcb.com" crossorigin />
+    <link rel="preconnect" href="https://tiles.imagery.hotosm.org" crossorigin />
     <meta name="description" content="An alternative interface for OpenAerialMap's high-resolution drone and satellite imagery, with building outlines detected by my own model." />
   </head>
   <body>

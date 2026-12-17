@@ -1,5 +1,13 @@
 export const STAC_URL = 'https://api.imagery.hotosm.org/stac';
 export const TITILER_URL = 'https://tiles.imagery.hotosm.org/raster';
+/**
+ * TiTiler's previews, /info and /statistics through the edge worker, which
+ * keeps them (tiles-worker src/titiler.ts): TiTiler's CDN keeps none, so
+ * each preview took 0.7-2.4 s for every visitor. The worker also asks for
+ * the newest list's first previews as it serves that list. Map tiles still
+ * go to TiTiler directly. If the worker fails, titilerFetch asks TiTiler.
+ */
+export const PREVIEW_URL = 'https://edge.angusmcb.com/titiler';
 export const COLLECTION = 'openaerialmap';
 
 export interface OamItem {
@@ -48,6 +56,18 @@ export function titilerTiles(id: string, bust?: string): string {
  * Other URLs are fetched as usual.
  */
 export async function titilerFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  if (url.startsWith(PREVIEW_URL)) {
+    // From the worker; TiTiler itself if the worker can't answer.
+    const direct = TITILER_URL + url.slice(PREVIEW_URL.length);
+    try {
+      const r = await fetch(url, { ...init, cache: 'force-cache' });
+      if (r.ok || r.status < 500) return r;
+      void r.body?.cancel();
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+    }
+    return titilerFetch(direct, init);
+  }
   if (!url.startsWith(TITILER_URL)) return fetch(url, init);
   const r = await fetch(url, { ...init, cache: 'force-cache' });
   // 4xx (a 404 tile outside the image, a 400 for a bad request) are answers.

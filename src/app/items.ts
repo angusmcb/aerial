@@ -3,7 +3,7 @@
 //  - exact bbox (batched STAC searches)
 //  - how the COG marks nodata (TiTiler /info: Mask, Alpha, Nodata or None)
 //  - the 512 px map placeholder, warmed into the browser cache
-import { STAC_URL, TITILER_URL, titilerFetch } from '../stac';
+import { PREVIEW_URL, STAC_URL, titilerFetch } from '../stac';
 import { cleanBlob, provideClean, registerPalette, setThumbnailSource } from './edges';
 import { isPaletteImage, nodataValueOf, previewUrl, setBands, setNodataValue, setPaletteImage, setRescale, type Footprint } from './oam';
 import { fetchPalette } from './palette';
@@ -11,11 +11,6 @@ import { fetchPalette } from './palette';
 type Bbox = [number, number, number, number];
 type NodataType = 'Mask' | 'Alpha' | 'Nodata' | 'None';
 
-/** Most images warmed per view; beyond this the view is a region, not a place. */
-/** About two screens of cards. Was 200 (two pages of the list): 3-15 MB of
- * previews per view, redone after every pan. Images further down are warmed
- * when hovered (main.ts), and their card thumbnails fetched on their own. */
-const MAX_PREFETCH = 40;
 /** Parallel prefetch jobs. TiTiler is behind CloudFront (HTTP/2), so this is
  * about not crowding the selected image's tiles, not connection limits. */
 const CONCURRENCY = 6;
@@ -57,7 +52,7 @@ function infoRequest(f: Footprint): Promise<NodataType | null> {
   if (resolvedTypes.has(key(f))) return Promise.resolve(resolvedTypes.get(key(f))!);
   let p = inflightInfo.get(key(f));
   if (!p) {
-    const url = `${TITILER_URL}/collections/${f.collection}/items/${f.id}/info?assets=${f.assetName}`;
+    const url = `${PREVIEW_URL}/collections/${f.collection}/items/${f.id}/info?assets=${f.assetName}`;
     p = titilerFetch(url)
       .then(async (r) => {
         if (r.status === 500) await flagIfUnreadable(f, r); // see "broken files"
@@ -141,7 +136,7 @@ async function fetchRescale(f: Footprint, dtype: string, bands: string | null): 
   if (dtype === 'uint8') return publish(['0,255']);
   try {
     const expr = bands ? `&expression=${encodeURIComponent(bands)}` : '';
-    const r = await titilerFetch(`${TITILER_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}${expr}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
+    const r = await titilerFetch(`${PREVIEW_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}${expr}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
     if (!r.ok) return;
     const stats = (Object.values(await r.json()) as Array<Record<string, number | null>>).slice(0, 3); // RGB; a 4th is often alpha
     const ranges: string[] = [];
@@ -325,8 +320,12 @@ export async function fetchBboxes(list: Footprint[]): Promise<void> {
 
 // ---------- job queue ----------
 // One job per image: /info, then the placeholder that depends on its answer.
-// Each prefetch() call replaces the queue, so after a pan the new view's
-// images go first and jobs for images no longer in view are dropped.
+// Only for images about to be looked at: a card on screen in the list
+// (prefetch() offers the list; its card's thumbnail starts the job, see
+// list thumbnails below), the images either side of the selected one, and
+// one hovered (prefetchFirst). The list as a whole isn't warmed: the first
+// 40 of it were 40-60 TiTiler requests (about 1.4 MB) per view, mostly for
+// images nobody opened (the newest list on the globe spans the world).
 interface Job {
   key: string;
   f: Footprint;
@@ -592,17 +591,18 @@ function thumbnailCanvas(url: string): Promise<OffscreenCanvas> | undefined {
   const k = `${m[1]}/${m[2]}`;
   if (done.has(k)) return undefined;
   if (!running.has(k)) {
-    const job = queue.find((j) => j.key === k);
-    if (!job) return undefined;
-    queue = queue.filter((j) => j !== job);
-    start(job);
+    const queued = queue.find((j) => j.key === k);
+    const f = queued?.f ?? offered.get(k);
+    if (!f) return undefined;
+    if (queued) queue = queue.filter((j) => j !== queued);
+    start({ key: k, f });
   }
   return jobCanvases.get(k);
 }
 setThumbnailSource(thumbnailCanvas, CARD_THUMB);
 
-/** Warm these first (the images either side of the selected one in its
- * current view), ahead of the rest of the queue and beyond MAX_PREFETCH. */
+/** Warm these now (the images either side of the selected one in its
+ * current view, one hovered), ahead of the rest of the queue. */
 export function prefetchFirst(list: Footprint[]): void {
   const first = list.filter((f) => !done.has(key(f)) && !running.has(key(f))).map((f) => ({ key: key(f), f }));
   if (!first.length) return;
@@ -611,11 +611,11 @@ export function prefetchFirst(list: Footprint[]): void {
   pump();
 }
 
-/** Warm everything a click on these images needs, in the order given. */
+/** The images in the list: each warmed (everything a click on it needs)
+ * once its card comes on screen, not before. Replaces the last list. */
+let offered = new Map<string, Footprint>();
 export function prefetch(list: Footprint[]): void {
-  const wanted = list.slice(0, MAX_PREFETCH);
-  queue = wanted.filter((f) => !done.has(key(f)) && !running.has(key(f))).map((f) => ({ key: key(f), f }));
-  pump();
+  offered = new Map(list.map((f) => [key(f), f]));
 }
 
 export function prefetchStats(): { done: number; running: number; queued: number } {

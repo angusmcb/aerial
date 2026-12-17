@@ -2,7 +2,7 @@ import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 // OpenAerialMap data access: footprint properties, TiTiler URLs, STAC items,
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
-import { STAC_URL, TITILER_URL } from '../stac';
+import { PREVIEW_URL, STAC_URL, TITILER_URL } from '../stac';
 
 export const FOOTPRINTS_PMTILES = 'https://s3.amazonaws.com/oin-hotosm-prod/global-data.pmtiles';
 /** Edge tiles (tiles-worker): z/x/y tiles from PMTiles archives, cached by Cloudflare. */
@@ -206,7 +206,7 @@ export function tileUrl(f: Footprint, nodata = true): string {
  */
 export function previewUrl(f: Footprint, maxSize: number, mercator = false, nodata = true): string {
   const crs = mercator ? '&dst_crs=EPSG:3857' : '';
-  return `${TITILER_URL}/collections/${f.collection}/items/${f.id}/preview.${lossless(f) ? 'png' : 'webp'}?assets=${f.assetName}${renderQuery(f, nodata)}&max_size=${maxSize}${crs}`;
+  return `${PREVIEW_URL}/collections/${f.collection}/items/${f.id}/preview.${lossless(f) ? 'png' : 'webp'}?assets=${f.assetName}${renderQuery(f, nodata)}&max_size=${maxSize}${crs}`;
 }
 
 /** Zoom at which one screen pixel is about one image pixel. */
