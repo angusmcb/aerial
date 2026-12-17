@@ -4,7 +4,9 @@
 //  - how the COG marks nodata (TiTiler /info: Mask, Alpha, Nodata or None)
 //  - the 512 px map placeholder, warmed into the browser cache
 import { PREVIEW_URL, STAC_URL, titilerFetch } from '../stac';
-import { cleanBlob, provideClean, registerPalette, setThumbnailSource } from './edges';
+import { cleanPreview, type Mask } from './cleanpool';
+import { frameOf, frameRun } from './cleaning';
+import { paletteOf, provideClean, registerPalette, setThumbnailSource } from './edges';
 import { isPaletteImage, nodataValueOf, previewUrl, setBands, setNodataValue, setPaletteImage, setRescale, type Footprint } from './oam';
 import { fetchPalette } from './palette';
 
@@ -187,36 +189,7 @@ async function framePixels(blob: Blob): Promise<number[][]> {
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(bm, 0, 0);
   bm.close();
-  const d = ctx.getImageData(0, 0, c.width, c.height).data;
-  const { width: w, height: h } = c;
-  const out: number[][] = [];
-  const look = (x: number, y: number) => {
-    const o = (y * w + x) * 4;
-    out.push([d[o], d[o + 1], d[o + 2], d[o + 3]]);
-  };
-  // Clockwise round the frame, so runs along it are contiguous.
-  for (let x = 0; x < w; x++) look(x, 0);
-  for (let y = 1; y < h; y++) look(w - 1, y);
-  for (let x = w - 2; x >= 0; x--) look(x, h - 1);
-  for (let y = h - 2; y > 0; y--) look(0, y);
-  return out;
-}
-
-/** Longest unbroken run round the frame of opaque pixels passing `test`
- * (wrapping; transparent pixels neither break nor count), as a share of
- * the opaque frame; 0 if the frame is mostly transparent. */
-function frameRun(px: number[][], test: (p: number[]) => boolean): number {
-  const opaque = px.filter((p) => p[3]).length;
-  if (opaque < 0.1 * px.length) return 0;
-  let best = 0;
-  let run = 0;
-  for (let k = 0; k < 2 * px.length && best < opaque; k++) {
-    const p = px[k % px.length];
-    if (!p[3]) continue;
-    run = test(p) ? run + 1 : 0;
-    best = Math.max(best, run);
-  }
-  return Math.min(best, opaque) / opaque;
+  return frameOf(ctx.getImageData(0, 0, c.width, c.height));
 }
 
 /** A palette preview's surround index: the commonest index on its frame,
@@ -230,22 +203,8 @@ async function frameIndex(blob: Blob): Promise<number | null> {
   return frameRun(px, (p) => p[0] === idx) >= 0.15 ? idx : null;
 }
 
-/**
- * Whether an image's empty surround is white. Such files mark nothing as
- * empty (nodata None), so with nodata=0 the white collar draws as part of
- * the image: about half of the Bolivian drone mosaics in OAM, and some
- * around Kampala. The sign: one unbroken run of near-white (all channels
- * >= 250; WebP turns 255 into 253-255) along at least 15% of the preview's
- * opaque frame. Not a share of the whole frame: "Nakamiro Cathement Area"
- * touches its bounding box on three sides, and its white side is 36%. A
- * bright roof or cloud reaching the edge is patchy, not one long run.
- */
-async function whiteFrame(blob: Blob): Promise<boolean> {
-  // Opaque pixels only: the preview is warped to Web Mercator, and much of
-  // its frame can be transparent corners (three quarters, on Viacha).
-  const px = await framePixels(blob);
-  return frameRun(px, (p) => Math.min(p[0], p[1], p[2]) >= 250) >= 0.15;
-}
+// (Whether an image's surround is white: cleaning.ts whiteFrame, run in
+// the cleaning worker with the rest of the preview's pixel work.)
 
 const renderListeners = new Set<(f: Footprint) => void>();
 /** Called when an image's render URL changes (a stretch was found). */
@@ -345,25 +304,25 @@ function fetchPreview(f: Footprint, url: string, signal?: AbortSignal): Promise<
   });
 }
 
-/** Each running job's cleaned placeholder, for the list thumbnails. */
-const jobCanvases = new Map<string, Promise<OffscreenCanvas>>();
+/** Each running job's list thumbnail (WebP), made from its preview. */
+const jobThumbs = new Map<string, Promise<Blob>>();
 
 function runJob(f: Footprint): Promise<void> {
-  let resolveCanvas!: (c: Promise<OffscreenCanvas>) => void;
-  let rejectCanvas!: (e: Error) => void;
-  const canvas = new Promise<OffscreenCanvas>((resolve, reject) => {
-    resolveCanvas = resolve;
-    rejectCanvas = reject;
+  let resolveThumb!: (b: Blob) => void;
+  let rejectThumb!: (e: Error) => void;
+  const thumb = new Promise<Blob>((resolve, reject) => {
+    resolveThumb = resolve;
+    rejectThumb = reject;
   });
-  canvas.catch(() => undefined);
-  jobCanvases.set(key(f), canvas);
-  return warm(f, resolveCanvas).finally(() => {
-    rejectCanvas(new Error('not warmed')); // a no-op once published
-    jobCanvases.delete(key(f));
+  thumb.catch(() => undefined);
+  jobThumbs.set(key(f), thumb);
+  return warm(f, resolveThumb).finally(() => {
+    rejectThumb(new Error('not warmed')); // a no-op once published
+    jobThumbs.delete(key(f));
   });
 }
 
-async function warm(f: Footprint, publish: (c: Promise<OffscreenCanvas>) => void): Promise<void> {
+async function warm(f: Footprint, publish: (b: Blob) => void): Promise<void> {
   // The placeholder is asked for while /info is still on its way, with the
   // settings most files end up with (as before /info answers: nodata=0
   // except Planet). /info changes them for a few (alpha band, extra bands,
@@ -383,22 +342,19 @@ async function warm(f: Footprint, publish: (c: Promise<OffscreenCanvas>) => void
   const url = previewUrl(f, 512, true, nodata);
   if (url !== guessUrl) guess.abort();
   const blob = url === guessUrl ? early : fetchPreview(f, url);
-  // A white surround: ask again with nodata=255 (once), and tell the map
+  // In a cleaning worker: the list card's thumbnail first (this preview
+  // scaled down, not a download of its own), then the mask. A white
+  // surround instead: ask again with nodata=255 (once), and tell the map
   // and list, which may already show this one.
-  if (nodata && !isPaletteImage(f) && nodataValueOf(f) === 0 && (await whiteFrame(await blob))) {
+  const whiteCheck = nodata && !isPaletteImage(f) && nodataValueOf(f) === 0;
+  const r = await cleanPreview(await blob, url, { pal: paletteOf(url), whiteCheck, thumb: CARD_THUMB, mask: MASK_SIZE }, publish);
+  if (r.white) {
     setNodataValue(f, 255);
     for (const cb of renderListeners) cb(f);
     return warm(f, publish);
   }
-  const canvas = blob.then((b) => cleanBlob(b, url));
-  publish(canvas);
-  // The list card's thumbnail is this image scaled down, and the details
-  // panel shows it as it is (same URL), so neither downloads it again.
-  provideClean(cardThumbUrl(f), canvas, CARD_THUMB);
-  provideClean(previewUrl(f, 512, true, nodata), canvas, 512);
-  const c = await canvas;
-  if (!hasAnyPixel(c)) flag(f, 'empty');
-  rememberMask(f, c);
+  if (!r.any) flag(f, 'empty');
+  rememberMask(f, r.mask);
   done.add(key(f));
 }
 
@@ -438,32 +394,18 @@ export function problemOf(f: Footprint): Problem | undefined {
 export function onProblem(cb: (f: Footprint) => void): void {
   problemListeners.add(cb);
 }
-function hasAnyPixel(c: OffscreenCanvas): boolean {
-  const px = c.getContext('2d', { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height).data;
-  for (let i = 3; i < px.length; i += 4) if (px[i]) return true;
-  return false;
-}
 
 // ---------- where each image actually has pixels ----------
 // Footprints are bounding rectangles: a diagonal strip's rectangle is mostly
 // empty. The placeholder fetched above (Web Mercator, exactly the bbox) shows
 // where the data is, so keep a small mask of it for hit-testing and outlines.
 const MASK_SIZE = 128;
-interface Mask { w: number; h: number; on: Uint8Array }
 const masks = new Map<string, Mask>();
 const shapeListeners = new Set<(f: Footprint, g: GeoJSON.Polygon) => void>();
 const masked = new Map<string, Footprint>();
 
-function rememberMask(f: Footprint, canvas: OffscreenCanvas): void {
-  const scale = Math.min(1, MASK_SIZE / Math.max(canvas.width, canvas.height));
-  const w = Math.max(1, Math.round(canvas.width * scale));
-  const h = Math.max(1, Math.round(canvas.height * scale));
-  const ctx = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(canvas, 0, 0, w, h);
-  const px = ctx.getImageData(0, 0, w, h).data;
-  const on = new Uint8Array(w * h);
-  for (let i = 0; i < on.length; i++) on[i] = px[i * 4 + 3] > 64 ? 1 : 0;
-  masks.set(key(f), { w, h, on });
+function rememberMask(f: Footprint, mask: Mask): void {
+  masks.set(key(f), mask);
   masked.set(key(f), f);
   emitShape(key(f));
 }
@@ -585,7 +527,7 @@ function pump(): void {
 // a 144 px preview of its own and then the 512 px one as well.
 // Matched by item, not URL: a card's URL changes when /info brings a
 // stretch or band expression, while the job for it is under way.
-function thumbnailCanvas(url: string): Promise<OffscreenCanvas> | undefined {
+function thumbnailCanvas(url: string): Promise<Blob> | undefined {
   const m = /\/collections\/([^/]+)\/items\/([^/]+)\/preview\.\w+\?.*\bmax_size=(\d+)/.exec(url);
   if (!m || Number(m[3]) !== CARD_THUMB) return undefined;
   const k = `${m[1]}/${m[2]}`;
@@ -597,7 +539,7 @@ function thumbnailCanvas(url: string): Promise<OffscreenCanvas> | undefined {
     if (queued) queue = queue.filter((j) => j !== queued);
     start({ key: k, f });
   }
-  return jobCanvases.get(k);
+  return jobThumbs.get(k);
 }
 setThumbnailSource(thumbnailCanvas, CARD_THUMB);
 
