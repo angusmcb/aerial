@@ -3,7 +3,7 @@ import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
 import { globeZoomForSize } from './zoom';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { observeCleanImages } from './edges';
+import { observeCleanImages, setClip } from './edges';
 import './app.css';
 import type { MapGeoJSONFeature } from 'maplibre-gl';
 import { createMapView, fitTo } from './mapview';
@@ -375,6 +375,8 @@ async function load(s: Selected, opts: { zoom: boolean }): Promise<void> {
   const stac = fetchStac(f.collection, f.id, s.abort.signal);
   // Dropped from the selection before it is awaited below: aborted, unheard.
   stac.catch(() => undefined);
+  // Its tiles and placeholder are cut to the source's outline (edges.ts).
+  setClip(f.id, stac.then((info) => (info.outline ? { bbox: info.bbox, outline: info.outline } : null)));
   if (!s.bbox) {
     const info = await stac.catch(() => null);
     if (!alive(s)) return;
@@ -992,7 +994,13 @@ sidebar.addEventListener('keydown', (e) => {
   const f = id && state.visible.find((v) => v.id === id);
   if (f && e.key === 'Enter') openCard(f, e);
 });
-sidebar.addEventListener('mouseover', (e) => view.setHover((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null));
+/** Hovered, so likely to be picked next: warm it (beyond the prefetch cap). */
+function hovered(id: string | null): void {
+  view.setHover(id);
+  const f = id ? state.visible.find((v) => v.id === id) : undefined;
+  if (f) items.prefetchFirst([f]);
+}
+sidebar.addEventListener('mouseover', (e) => hovered((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null));
 sidebar.addEventListener('mouseleave', () => view.setHover(null));
 $('#buildings-chip').addEventListener('click', () => {
   state.showBuildings = !state.showBuildings;
@@ -1147,7 +1155,7 @@ view.ready.then(async () => {
     const here = pointer ? imagesAt(pointer) : [];
     map.getCanvas().style.cursor = here.length ? 'pointer' : '';
     // Highlight exactly what a click would act on.
-    view.setHover(clickTarget(here, !!pointer?.shift)?.id ?? null);
+    hovered(clickTarget(here, !!pointer?.shift)?.id ?? null);
   }
   map.on('mousemove', (e) => {
     pointer = { point: e.point, lngLat: e.lngLat, shift: adding(e.originalEvent) };

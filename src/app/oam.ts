@@ -60,6 +60,9 @@ export function fromTileProps(p: Record<string, unknown>): Footprint {
 export interface StacInfo {
   bbox: [number, number, number, number];
   footprint: Footprint;
+  /** The image's own outline, where the source publishes one (Vantor,
+   * Planet, OAM "oam:footprint_source": "mask"); null for a bounding box. */
+  outline: GeoJSON.Polygon | GeoJSON.MultiPolygon | null;
 }
 
 /** From a STAC item; used for exact bounds and to restore a selection from the URL. */
@@ -68,8 +71,11 @@ export async function fetchStac(collection: string, id: string, signal?: AbortSi
   if (!res.ok) throw new Error(`STAC ${collection}/${id}: HTTP ${res.status}`);
   const f = await res.json();
   const p = f.properties ?? {};
+  const g = f.geometry;
+  const real = (f.collection ?? collection) !== 'openaerialmap' || p['oam:footprint_source'] === 'mask';
   return {
     bbox: f.bbox,
+    outline: real && (g?.type === 'Polygon' || g?.type === 'MultiPolygon') ? g : null,
     footprint: {
       id: f.id,
       collection: f.collection ?? collection,

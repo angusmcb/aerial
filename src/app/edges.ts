@@ -128,12 +128,95 @@ function edgeRing(data: Uint8ClampedArray, w: number, h: number, alpha: number):
  * ImageBitmap. Used for TiTiler tiles and the placeholder.
  */
 addProtocol('clean+https', async (params, abort) => {
-  const res = await titilerFetch(params.url.replace(/^clean\+/, ''), { signal: abort.signal });
+  const url = params.url.replace(/^clean\+/, '');
+  const clip = clipFor(url);
+  const res = await titilerFetch(url, { signal: abort.signal });
   // TiTiler answers 404 for tiles outside the image: an empty tile, not an error.
   if (res.status === 404 || res.status === 204) return { data: await createImageBitmap(new ImageData(1, 1)) };
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${params.url}`);
-  return { data: await createImageBitmap(await cleanBlob(await res.blob(), params.url)) };
+  const canvas = await cleanBlob(await res.blob(), url);
+  const c = await clip;
+  return { data: await createImageBitmap(c ? clipTo(canvas, c, url) : canvas) };
 });
+
+// ---------- Cutting the map's imagery to the source's outline ----------
+// The cleaned edge is pixel-exact, so it shows each pixel's step: a strip
+// whose side drifts by a pixel over its length gets a visible jog, worst on
+// the 512 px placeholder (below zoom 10 one of its pixels covers about 3
+// screen pixels; Vantor's DRC strips are 35-150 px wide). Where the source
+// publishes the image's outline, the tiles and placeholder are cut to it,
+// drawn antialiased and moved in by one pixel of the image being cut, so
+// the outline rather than the pixel steps is the edge. On 12 Vantor scenes
+// in the DRC this cut 0.2-3.4% of the image (the WV02 strips' outlines
+// start about 2 km below their first rows); Planet and recent OAM, 0-0.1%.
+// Where the outline runs outside the pixels, the pixels' own edge stays.
+
+export interface Clip {
+  bbox: [number, number, number, number];
+  outline: GeoJSON.Polygon | GeoJSON.MultiPolygon;
+}
+const clips = new Map<string, Promise<Clip | null>>();
+/** Cut this item's map imagery to `clip` once it resolves (null: don't). */
+export function setClip(itemId: string, clip: Promise<Clip | null>): void {
+  clips.set(itemId, clip.catch(() => null));
+}
+/** The item's clip, waiting up to 4 s for its STAC item; else uncut. */
+function clipFor(url: string): Promise<Clip | null> {
+  const p = clips.get(itemOf(url));
+  if (!p) return Promise.resolve(null);
+  return Promise.race([p, new Promise<null>((r) => setTimeout(() => r(null), 4000))]);
+}
+
+const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Math.min(85, lat)) * Math.PI) / 360));
+
+/** `canvas` (a TiTiler tile or a Web Mercator preview of the item) cut to
+ * the clip's outline; unchanged if `url` is neither. */
+export function clipTo(canvas: OffscreenCanvas, clip: Clip, url: string): OffscreenCanvas {
+  const { width: w, height: h } = canvas;
+  let toPx: (lng: number, lat: number) => [number, number];
+  let k = 1; // drawn this many times larger, so the cut edge is finer than the pixels
+  const tile = /\/tiles\/WebMercatorQuad\/(\d+)\/(\d+)\/(\d+)/.exec(url);
+  if (tile) {
+    const [z, x, y] = tile.slice(1).map(Number);
+    const n = 2 ** z;
+    toPx = (lng, lat) => [(((lng + 180) / 360) * n - x) * w, (((1 - mercY(lat) / Math.PI) / 2) * n - y) * h];
+  } else if (/\/preview\b.*[?&]dst_crs=EPSG:3857/.test(url)) {
+    // Drawn on the map over the bbox (mapview.ts setPlaceholder).
+    const [west, south, east, north] = clip.bbox;
+    const top = mercY(north);
+    const span = top - mercY(south);
+    toPx = (lng, lat) => [((lng - west) / (east - west)) * w, ((top - mercY(lat)) / span) * h];
+    k = Math.max(1, Math.min(4, Math.floor(2048 / Math.max(w, h))));
+  } else return canvas;
+
+  const path = new Path2D();
+  const polys = clip.outline.type === 'Polygon' ? [clip.outline.coordinates] : clip.outline.coordinates;
+  for (const rings of polys)
+    for (const ring of rings)
+      ring.forEach(([lng, lat], i) => {
+        const [px, py] = toPx(lng, lat);
+        if (i) path.lineTo(px * k, py * k);
+        else path.moveTo(px * k, py * k);
+      });
+
+  const mask = new OffscreenCanvas(w * k, h * k);
+  const m = mask.getContext('2d')!;
+  m.fill(path, 'evenodd');
+  m.globalCompositeOperation = 'destination-out';
+  m.lineWidth = 2 * k; // in by one pixel of the image
+  m.stroke(path);
+
+  const out = k === 1 ? canvas : new OffscreenCanvas(w * k, h * k);
+  const ctx = out.getContext('2d')!;
+  if (k > 1) {
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, 0, 0, w * k, h * k);
+  }
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.drawImage(mask, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  return out;
+}
 
 // Colour tables of palette images (palette.ts), by item ID.
 const palettes = new Map<string, Uint8Array>();

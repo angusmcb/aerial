@@ -12,7 +12,10 @@ type Bbox = [number, number, number, number];
 type NodataType = 'Mask' | 'Alpha' | 'Nodata' | 'None';
 
 /** Most images warmed per view; beyond this the view is a region, not a place. */
-const MAX_PREFETCH = 200; // two pages of the list
+/** About two screens of cards. Was 200 (two pages of the list): 3-15 MB of
+ * previews per view, redone after every pan. Images further down are warmed
+ * when hovered (main.ts), and their card thumbnails fetched on their own. */
+const MAX_PREFETCH = 40;
 /** Parallel prefetch jobs. TiTiler is behind CloudFront (HTTP/2), so this is
  * about not crowding the selected image's tiles, not connection limits. */
 const CONCURRENCY = 6;
