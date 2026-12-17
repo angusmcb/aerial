@@ -76,26 +76,52 @@ export async function fetchStac(collection: string, id: string, signal?: AbortSi
   return {
     bbox: f.bbox,
     outline: real && (g?.type === 'Polygon' || g?.type === 'MultiPolygon') ? g : null,
-    footprint: {
-      id: f.id,
-      collection: f.collection ?? collection,
-      title: p.title ?? f.id,
-      provider: p['oam:producer_name'] ?? p.providers?.[0]?.name ?? 'Unknown provider',
-      platform: String(p['oam:platform_type'] ?? p.platform ?? 'unknown').toLowerCase(),
-      // Vantor STAC items have no instruments; the title names the satellite.
-      sensor: (p.instruments ?? []).join(', ') || (/Vantor\s+(\S+)\s+Image/i.exec(p.title ?? '')?.[1] ?? ''),
-      gsd: gsdMetres(p.gsd ?? null),
-      license: p.license ?? '',
-      date: p.end_datetime ?? p.datetime ?? p.start_datetime ?? '',
-      // '' once the item is known to have none; undefined means not fetched yet.
-      uploaded: p.created ?? p.ingestion_datetime ?? '',
-      thumbnail: https(f.assets?.thumbnail?.href),
-      cogUrl: https(f.assets?.visual?.href),
-      assetName: 'visual',
-      renderParams: null,
-      fileSize: f.assets?.visual?.['file:size'] ?? null,
-    },
+    footprint: fromStacItem(f, collection),
   };
+}
+
+/** A STAC item as a footprint, with the fields the footprint tiles carry. */
+export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
+  const p = f.properties ?? {};
+  return {
+    id: f.id,
+    collection: f.collection ?? collection,
+    title: p.title ?? f.id,
+    provider: p['oam:producer_name'] ?? p.providers?.[0]?.name ?? 'Unknown provider',
+    platform: String(p['oam:platform_type'] ?? p.platform ?? 'unknown').toLowerCase(),
+    // Planet's items say `sensor` (as the tiles do); Vantor's have none, and
+    // their title names the satellite.
+    sensor: p.sensor ?? ((p.instruments ?? []).join(', ') || (/Vantor\s+(\S+)\s+Image/i.exec(p.title ?? '')?.[1] ?? '')),
+    gsd: gsdMetres(p.gsd ?? null),
+    license: p.license ?? '',
+    date: p.end_datetime ?? p.datetime ?? p.start_datetime ?? '',
+    // '' once the item is known to have none; undefined means not fetched yet.
+    uploaded: p.created ?? p.ingestion_datetime ?? '',
+    thumbnail: https(f.assets?.thumbnail?.href),
+    cogUrl: https(f.assets?.visual?.href),
+    assetName: 'visual',
+    renderParams: null,
+    fileSize: f.assets?.visual?.['file:size'] ?? null,
+  };
+}
+
+// The newest images across the catalogue, for the list on the spinning
+// globe: from the edge worker, which keeps a copy of this STAC search (a few
+// ms instead of 0.5-1.2 s), or from STAC itself if the worker can't answer.
+const NEWEST_QUERY = 'search?limit=100&sortby=-datetime&fields=id,collection,bbox,properties,assets.visual.href,assets.visual.file:size,assets.thumbnail.href';
+const NEWEST_URL = 'https://edge.angusmcb.com/feeds/oam-newest.json';
+
+export interface Newest { footprint: Footprint; bbox: [number, number, number, number] }
+
+export async function fetchNewest(): Promise<Newest[]> {
+  const get = async (url: string) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error(`newest: HTTP ${res.status}`);
+    return res.json();
+  };
+  const d = await get(NEWEST_URL).catch(() => get(`${STAC_URL}/${NEWEST_QUERY}`));
+  return (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
+    .map((f: any) => ({ footprint: fromStacItem(f), bbox: f.bbox }));
 }
 
 // Contrast stretch for files that aren't 8-bit (some DigitalGlobe uploads

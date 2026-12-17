@@ -17,6 +17,7 @@ import {
   DATES,
   dedupe,
   fetchStac,
+  fetchNewest,
   displaySub,
   displayTitle,
   fmtArea,
@@ -277,11 +278,46 @@ let footprintsSeen = false;
  * so the list says "Loading" rather than keep "No imagery" until moveend. */
 let wideningFromEmpty = false;
 
+// ---------- newest worldwide ----------
+// On the spinning globe the list is the newest imagery anywhere, not what
+// faces the camera: there at once (one small request to the edge worker,
+// before any footprint tiles), steady while the globe turns, and complete
+// (the low-zoom footprint tiles drop small images: 45 of the newest 100).
+// A touch of the map, or a pick, goes back to the images in view.
+let newest: Footprint[] | null = null;
+let newestLoading: Promise<void> | null = null;
+/** The list is the newest worldwide (not the images in view). */
+let listIsNewest = false;
+function loadNewest(): void {
+  newestLoading ??= fetchNewest().then(
+    (list) => {
+      for (const { footprint, bbox } of list) items.rememberBbox(footprint, bbox);
+      newest = list.map((n) => n.footprint);
+      if (spinning) refreshFromMap();
+    },
+    (err) => {
+      console.warn(err);
+      newestLoading = null; // the footprints in view meanwhile; try again next spin
+    },
+  );
+}
+// A fresh visit spins the globe (see spin): start at once.
+if (!params.has('lat') && !params.has('item')) loadNewest();
+
+function showNewest(list: Footprint[]): void {
+  setVisible(sortFootprints(dedupe(list.filter(passesFilters)).kept));
+  state.hidden = 0;
+  renderSidebar();
+  items.prefetch(state.visible);
+}
+
 function refreshFromMap(): void {
   if (holdListDuringMove) return;
   state.zoom = map.getZoom();
   // On the way to the selected image: hold the list until the map lands.
   if (flyingToSelected) return renderSidebar();
+  listIsNewest = spinning && !!newest && !state.selection.size;
+  if (listIsNewest) return showNewest(newest!);
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
   const unique = uniqueFootprints(view.visibleFootprints());
@@ -534,6 +570,7 @@ function preloadNeighbours(f: Footprint): void {
  * at the top), selected on its own. The list only holds images in view, so
  * the map stays put, unless it's very zoomed out: then it zooms to the image. */
 async function stepImage(direction: 'previous' | 'next'): Promise<void> {
+  if (listIsNewest && !state.selection.size) return; // as the disabled ‹ ›
   const target = imageNavigation(state.entries, activeEntry()?.id ?? '')[direction];
   if (!target) return;
   // Past the cards drawn so far: draw the next page, so its card is there.
@@ -979,10 +1016,13 @@ function renderSidebar(): void {
   const count = state.entries.length;
   // Previous/next beside the count: through the list, in its order.
   const nav = imageNavigation(state.entries, activeEntry()?.id ?? '');
-  $<HTMLButtonElement>('#prev-image').disabled = count < 2 || !nav.previous;
-  $<HTMLButtonElement>('#next-image').disabled = count < 2 || !nav.next;
+  // Not on the spinning globe: the newest list is no place to step through.
+  const browsing = listIsNewest && !state.selection.size;
+  $<HTMLButtonElement>('#prev-image').disabled = browsing || count < 2 || !nav.previous;
+  $<HTMLButtonElement>('#next-image').disabled = browsing || count < 2 || !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
-  const label = !count ? (state.hidden ? 'No matching imagery' : 'No imagery in view') : nav.label;
+  const label = !count ? (state.hidden || listIsNewest ? 'No matching imagery' : 'No imagery in view')
+    : listIsNewest && !activeEntry() ? 'Newest imagery' : nav.label;
   countLabel.textContent = label + hidden;
   const content = $('#content');
   const html = renderList();
@@ -1448,8 +1488,9 @@ function returnToGlobe() {
     // Don't start spinning after an interrupted return.
     if (state.selection.size || Math.abs(map.getZoom() - zoom) > 0.001 ||
         Math.abs(map.getCenter().lat - 5) > 0.001) return;
-    refreshFromMap();
+    // Spinning first, so the list is the newest again (not the images in view).
     spin();
+    refreshFromMap();
   });
   map.easeTo({ center: [lng, 5], bearing: 0, pitch: 0, roll: 0, zoom, duration: 1500 });
 }
@@ -1459,6 +1500,7 @@ function returnToGlobe() {
 // until the first touch of the map or a selection from the list.
 let spinning = false;
 function spin(): void {
+  loadNewest();
   showGlobeIntro(true);
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (spinning) return;
@@ -1490,7 +1532,8 @@ function spin(): void {
     const refresh = () => {
       idleRefresh = 0;
       const reading = sidebar.matches(':hover') || sidebar.contains(document.activeElement) || $('#content').scrollTop > 0;
-      if (!reading || !state.visible.length || listFilters !== state.filters) {
+      // Not while someone reads it, unless it isn't the newest list yet.
+      if (!reading || !state.visible.length || listFilters !== state.filters || (newest && !listIsNewest && !state.selection.size)) {
         refreshFromMap();
         if (map.isSourceLoaded('footprints')) listFilters = state.filters;
       }
