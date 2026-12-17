@@ -23,6 +23,7 @@
 // the rest of the shadow. Seen on Satellogic's Bunia image, where it cut a
 // shadow-shaped hole in the middle of the image.
 import { addProtocol } from 'maplibre-gl';
+import { titilerFetch } from '../stac';
 
 const BLACK = 8; // brightest channel at or below this counts as collar
 const DARK = 28; // ... and at or below this as rim, near the collar
@@ -127,7 +128,7 @@ function edgeRing(data: Uint8ClampedArray, w: number, h: number, alpha: number):
  * ImageBitmap. Used for TiTiler tiles and the placeholder.
  */
 addProtocol('clean+https', async (params, abort) => {
-  const res = await fetch(params.url.replace(/^clean\+/, ''), { signal: abort.signal });
+  const res = await titilerFetch(params.url.replace(/^clean\+/, ''), { signal: abort.signal });
   // TiTiler answers 404 for tiles outside the image: an empty tile, not an error.
   if (res.status === 404 || res.status === 204) return { data: await createImageBitmap(new ImageData(1, 1)) };
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${params.url}`);
@@ -181,7 +182,7 @@ function cleanedObjectUrl(url: string): Promise<string> {
   let p = cleanedUrls.get(url);
   if (!p) {
     p = (async () => {
-      const res = await fetch(url);
+      const res = await titilerFetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
       const canvas = await cleanBlob(await res.blob(), url);
       const objectUrl = URL.createObjectURL(await canvas.convertToBlob({ type: 'image/webp', quality: 0.9 }));
@@ -217,6 +218,15 @@ export function provideClean(url: string, source: Promise<OffscreenCanvas>, maxS
   cleanedUrls.set(url, p);
 }
 
+/** Where a thumbnail can come from instead of its own download: the
+ * prefetch's placeholder for the same image (items.ts), started on demand. */
+let thumbnailSource: ((url: string) => Promise<OffscreenCanvas> | undefined) | undefined;
+let thumbnailSize = 0;
+export function setThumbnailSource(source: (url: string) => Promise<OffscreenCanvas> | undefined, maxSize: number): void {
+  thumbnailSource = source;
+  thumbnailSize = maxSize;
+}
+
 const io = new IntersectionObserver(
   (entries) => {
     for (const e of entries) {
@@ -224,7 +234,11 @@ const io = new IntersectionObserver(
       const img = e.target as HTMLImageElement;
       io.unobserve(img);
       const url = img.dataset.cleanSrc!;
+      const shared = cleanedUrls.has(url) ? undefined : thumbnailSource?.(url);
+      if (shared) provideClean(url, shared, thumbnailSize);
+      // If the shared placeholder fails (its job dropped), fetch our own.
       cleanedObjectUrl(url)
+        .catch(() => (shared ? cleanedObjectUrl(url) : Promise.reject(new Error('failed'))))
         .then((u) => img.dataset.cleanSrc === url && (img.src = u))
         .catch(() => {
           if (img.dataset.cleanSrc !== url) return;

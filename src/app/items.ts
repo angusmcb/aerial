@@ -3,8 +3,8 @@
 //  - exact bbox (batched STAC searches)
 //  - how the COG marks nodata (TiTiler /info: Mask, Alpha, Nodata or None)
 //  - the 512 px map placeholder, warmed into the browser cache
-import { STAC_URL, TITILER_URL } from '../stac';
-import { cleanBlob, provideClean, registerPalette } from './edges';
+import { STAC_URL, TITILER_URL, titilerFetch } from '../stac';
+import { cleanBlob, provideClean, registerPalette, setThumbnailSource } from './edges';
 import { isPaletteImage, nodataValueOf, previewUrl, setBands, setNodataValue, setPaletteImage, setRescale, type Footprint } from './oam';
 import { fetchPalette } from './palette';
 
@@ -55,7 +55,7 @@ function infoRequest(f: Footprint): Promise<NodataType | null> {
   let p = inflightInfo.get(key(f));
   if (!p) {
     const url = `${TITILER_URL}/collections/${f.collection}/items/${f.id}/info?assets=${f.assetName}`;
-    p = fetch(url)
+    p = titilerFetch(url)
       .then(async (r) => {
         if (r.status === 500) await flagIfUnreadable(f, r); // see "broken files"
         return r.ok ? r.json() : null;
@@ -138,7 +138,7 @@ async function fetchRescale(f: Footprint, dtype: string, bands: string | null): 
   if (dtype === 'uint8') return publish(['0,255']);
   try {
     const expr = bands ? `&expression=${encodeURIComponent(bands)}` : '';
-    const r = await fetch(`${TITILER_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}${expr}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
+    const r = await titilerFetch(`${TITILER_URL}/collections/${f.collection}/items/${f.id}/statistics?assets=${f.assetName}${expr}&max_size=256&nodata=0&p=2&p=50&p=90&p=98`);
     if (!r.ok) return;
     const stats = (Object.values(await r.json()) as Array<Record<string, number | null>>).slice(0, 3); // RGB; a 4th is often alpha
     const ranges: string[] = [];
@@ -172,7 +172,7 @@ async function usePalette(f: Footprint, cogUrl: string): Promise<void> {
     // opaque frame, if its colour is white or black. Otherwise nothing is
     // treated as empty (nodata=0 would cut out whatever colour index 0 is:
     // holes in "Urb. Usuri - Santa Cruz", whose white is index 225).
-    const r = await fetch(previewUrl(f, 256, true, false));
+    const r = await titilerFetch(previewUrl(f, 256, true, false));
     const idx = r.ok ? await frameIndex(await r.blob()) : null;
     const c = idx === null ? null : [pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2]];
     const plain = c && (Math.min(...c) >= 250 || Math.max(...c) <= 5);
@@ -315,26 +315,60 @@ interface Job {
 let queue: Job[] = [];
 const running = new Set<string>();
 
-async function runJob(f: Footprint): Promise<void> {
-  const nodata = await nodataFor(f, 15_000);
-  // fetch(), not <img>: MapLibre requests the placeholder in CORS mode, and a
-  // cached no-CORS copy is what broke the S3 thumbnails.
-  const url = previewUrl(f, 512, true, nodata);
-  const blob = fetch(url).then((r) => {
+// fetch(), not <img>: MapLibre requests the placeholder in CORS mode, and a
+// cached no-CORS copy is what broke the S3 thumbnails.
+function fetchPreview(f: Footprint, url: string, signal?: AbortSignal): Promise<Blob> {
+  return titilerFetch(url, { signal }).then((r) => {
     if (r.ok) return r.blob();
     // TiTiler answers 500 when it can't read the file (a truncated TIFF:
     // "Failed to read directory at offset …"); gateway errors are 502-504.
     if (r.status === 500) void flagIfUnreadable(f, r);
     return Promise.reject(new Error(`HTTP ${r.status}`));
   });
+}
+
+/** Each running job's cleaned placeholder, for the list thumbnails. */
+const jobCanvases = new Map<string, Promise<OffscreenCanvas>>();
+
+function runJob(f: Footprint): Promise<void> {
+  let resolveCanvas!: (c: Promise<OffscreenCanvas>) => void;
+  let rejectCanvas!: (e: Error) => void;
+  const canvas = new Promise<OffscreenCanvas>((resolve, reject) => {
+    resolveCanvas = resolve;
+    rejectCanvas = reject;
+  });
+  canvas.catch(() => undefined);
+  jobCanvases.set(key(f), canvas);
+  return warm(f, resolveCanvas).finally(() => {
+    rejectCanvas(new Error('not warmed')); // a no-op once published
+    jobCanvases.delete(key(f));
+  });
+}
+
+async function warm(f: Footprint, publish: (c: Promise<OffscreenCanvas>) => void): Promise<void> {
+  // The placeholder is asked for while /info is still on its way, with the
+  // settings most files end up with (as before /info answers: nodata=0
+  // except Planet). /info changes them for a few (alpha band, extra bands,
+  // 16-bit stretch, palette); then this guess is dropped and the
+  // placeholder asked for again. Saves /info's round trip (~0.4 s cold) on
+  // every other image.
+  const guessUrl = previewUrl(f, 512, true, staticNodata(f));
+  const guess = new AbortController();
+  const early = fetchPreview(f, guessUrl, guess.signal);
+  early.catch(() => undefined);
+  const nodata = await nodataFor(f, 15_000);
+  const url = previewUrl(f, 512, true, nodata);
+  if (url !== guessUrl) guess.abort();
+  const blob = url === guessUrl ? early : fetchPreview(f, url);
   // A white surround: ask again with nodata=255 (once), and tell the map
   // and list, which may already show this one.
   if (nodata && !isPaletteImage(f) && nodataValueOf(f) === 0 && (await whiteFrame(await blob))) {
     setNodataValue(f, 255);
     for (const cb of renderListeners) cb(f);
-    return runJob(f);
+    return warm(f, publish);
   }
   const canvas = blob.then((b) => cleanBlob(b, url));
+  publish(canvas);
   // The list card's thumbnail is this image scaled down, and the details
   // panel shows it as it is (same URL), so neither downloads it again.
   provideClean(cardThumbUrl(f), canvas, CARD_THUMB);
@@ -500,19 +534,45 @@ export function shapeOf(f: Footprint): GeoJSON.Polygon | undefined {
   return poly;
 }
 
+function start(job: Job): void {
+  running.add(job.key);
+  runJob(job.f)
+    .catch(() => undefined)
+    .finally(() => {
+      running.delete(job.key);
+      pump();
+    });
+}
+
 function pump(): void {
   while (running.size < CONCURRENCY && queue.length) {
     const job = queue.shift()!;
     if (done.has(job.key) || running.has(job.key)) continue;
-    running.add(job.key);
-    runJob(job.f)
-      .catch(() => undefined)
-      .finally(() => {
-        running.delete(job.key);
-        pump();
-      });
+    start(job);
   }
 }
+
+// ---------- list thumbnails ----------
+// A card's thumbnail is its image's placeholder scaled down. A card that
+// scrolls into view before its job has started starts it there and then
+// (beyond CONCURRENCY: these are the ones on screen), rather than download
+// a 144 px preview of its own and then the 512 px one as well.
+// Matched by item, not URL: a card's URL changes when /info brings a
+// stretch or band expression, while the job for it is under way.
+function thumbnailCanvas(url: string): Promise<OffscreenCanvas> | undefined {
+  const m = /\/collections\/([^/]+)\/items\/([^/]+)\/preview\.\w+\?.*\bmax_size=(\d+)/.exec(url);
+  if (!m || Number(m[3]) !== CARD_THUMB) return undefined;
+  const k = `${m[1]}/${m[2]}`;
+  if (done.has(k)) return undefined;
+  if (!running.has(k)) {
+    const job = queue.find((j) => j.key === k);
+    if (!job) return undefined;
+    queue = queue.filter((j) => j !== job);
+    start(job);
+  }
+  return jobCanvases.get(k);
+}
+setThumbnailSource(thumbnailCanvas, CARD_THUMB);
 
 /** Warm these first (the images either side of the selected one in its
  * current view), ahead of the rest of the queue and beyond MAX_PREFETCH. */

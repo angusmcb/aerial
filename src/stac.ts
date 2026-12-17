@@ -36,3 +36,21 @@ export function titilerTiles(id: string, bust?: string): string {
   const cb = bust ? `&cb=${bust}` : '';
   return `${TITILER_URL}/collections/${COLLECTION}/items/${id}/tiles/WebMercatorQuad/{z}/{x}/{y}?assets=visual&nodata=0${cb}`;
 }
+
+/**
+ * fetch(), but a TiTiler response already in the browser's cache is used
+ * however old it is. TiTiler sends `max-age=3600` and no ETag or
+ * Last-Modified, so after an hour the browser would otherwise download the
+ * whole response again. Safe here: a TiTiler URL names the item and every
+ * render setting, and an OAM file doesn't change under its ID. A cached
+ * error (TiTiler's 500s carry the same max-age) is asked for again rather
+ * than replayed; 404 and 204 (a tile outside the image) are answers.
+ * Other URLs are fetched as usual.
+ */
+export async function titilerFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  if (!url.startsWith(TITILER_URL)) return fetch(url, init);
+  const r = await fetch(url, { ...init, cache: 'force-cache' });
+  if (r.ok || r.status === 404 || r.status === 204) return r;
+  void r.body?.cancel();
+  return fetch(url, { ...init, cache: 'reload' });
+}

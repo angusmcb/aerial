@@ -9,6 +9,7 @@ import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
 import basemapStyle, { compactTiles } from 'virtual:basemap-style';
 import { cleaned } from './edges';
+import { titilerFetch } from '../stac';
 import {
   FOOTPRINT_LAYER,
   FOOTPRINT_MAX_ZOOM,
@@ -219,7 +220,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       const url = source.template.replace('{z}', String(z)).replace('{x}', String(col)).replace('{y}', String(row));
       if (warmedLandingTiles.has(url)) continue;
       warmedLandingTiles.add(url);
-      void fetch(url, { priority: 'low' }).then(async (response) => {
+      void titilerFetch(url, { priority: 'low' }).then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         await response.arrayBuffer(); // Finish the download so MapLibre can use the HTTP cache.
       }).catch(() => warmedLandingTiles.delete(url));
@@ -811,7 +812,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       const url = template.replace('{z}', String(z)).replace('{x}', String(tx)).replace('{y}', String(ty));
       if (warmed.has(url)) continue;
       warmed.add(url);
-      fetch(url).catch(() => warmed.delete(url));
+      titilerFetch(url).catch(() => warmed.delete(url));
     }
   }
 
