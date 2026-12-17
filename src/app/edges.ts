@@ -34,7 +34,7 @@ const SPECK = 0.01; // inner transparent patches smaller than this share of the 
 // palette index, see oam.ts setNodataValue): the same flood, mirrored, through near-white pixels.
 export type Collar = 'black' | 'white';
 
-export function cleanEdges(img: ImageData, collar: Collar = 'black'): void {
+export function cleanEdges(img: ImageData, collar: Collar = 'black', soften = true): void {
   const { data, width: w, height: h } = img;
   // Distance from the collar colour: the brightest channel for black. A
   // white collar can hold black blocks too ("Nakamiro Cathement Area",
@@ -105,8 +105,37 @@ export function cleanEdges(img: ImageData, collar: Collar = 'black'): void {
   // DARK but still visibly darker: 72 vs 111 on one Vantor strip), which
   // reads as a dark outline. Peel one pixel, then fade the next to half so
   // the stair-steps of a slanted edge look smoother.
+  if (!soften) return bleed(data, w, h);
   edgeRing(data, w, h, 0);
   edgeRing(data, w, h, 128);
+}
+
+/**
+ * Give every transparent pixel next to the image its neighbour's colour,
+ * opaque: the map samples between pixels, so an edge fades over a pixel,
+ * and where two images meet exactly (Planet scenes cut from one strip)
+ * the two fades left a pale hairline of basemap. A pixel more of each
+ * overlaps the other's fade.
+ */
+function bleed(data: Uint8ClampedArray, w: number, h: number): void {
+  const add: number[] = [];
+  const solid = (j: number) => data[j * 4 + 3] === 255;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (data[i * 4 + 3] !== 0) continue;
+      const j = x > 0 && solid(i - 1) ? i - 1 : x < w - 1 && solid(i + 1) ? i + 1 : y > 0 && solid(i - w) ? i - w : y < h - 1 && solid(i + w) ? i + w : -1;
+      if (j >= 0) add.push(i, j);
+    }
+  }
+  for (let k = 0; k < add.length; k += 2) {
+    const o = add[k] * 4;
+    const p = add[k + 1] * 4;
+    data[o] = data[p];
+    data[o + 1] = data[p + 1];
+    data[o + 2] = data[p + 2];
+    data[o + 3] = 255;
+  }
 }
 
 /** Set the alpha of every visible pixel that touches a transparent one. */
@@ -150,6 +179,14 @@ addProtocol('clean+https', async (params, abort) => {
 // in the DRC this cut 0.2-3.4% of the image (the WV02 strips' outlines
 // start about 2 km below their first rows); Planet and recent OAM, 0-0.1%.
 // Where the outline runs outside the pixels, the pixels' own edge stays.
+//
+// Outlines are only good to a few metres: two Planet scenes cut from one
+// strip share an outline edge, a straight line between corners, while
+// their pixels meet along a line that bows up to 5 m away from it. Cut
+// exactly, that left a gap. So pixels up to TOLERANCE metres outside the
+// outline stay: zoomed in, the pixels' own edge shows there; zoomed out,
+// where that is under a pixel, the outline is still the edge.
+const TOLERANCE = 10; // metres
 
 export interface Clip {
   bbox: [number, number, number, number];
@@ -174,18 +211,22 @@ const mercY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + (Math.max(-85, Ma
 export function clipTo(canvas: OffscreenCanvas, clip: Clip, url: string): OffscreenCanvas {
   const { width: w, height: h } = canvas;
   let toPx: (lng: number, lat: number) => [number, number];
+  let mpp: number; // metres per pixel of `canvas`
   let k = 1; // drawn this many times larger, so the cut edge is finer than the pixels
   const tile = /\/tiles\/WebMercatorQuad\/(\d+)\/(\d+)\/(\d+)/.exec(url);
   if (tile) {
     const [z, x, y] = tile.slice(1).map(Number);
     const n = 2 ** z;
     toPx = (lng, lat) => [(((lng + 180) / 360) * n - x) * w, (((1 - mercY(lat) / Math.PI) / 2) * n - y) * h];
+    const lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / n)));
+    mpp = (40075016.7 * Math.cos(lat)) / (n * w);
   } else if (/\/preview\b.*[?&]dst_crs=EPSG:3857/.test(url)) {
     // Drawn on the map over the bbox (mapview.ts setPlaceholder).
     const [west, south, east, north] = clip.bbox;
     const top = mercY(north);
     const span = top - mercY(south);
     toPx = (lng, lat) => [((lng - west) / (east - west)) * w, ((top - mercY(lat)) / span) * h];
+    mpp = ((east - west) * 111320 * Math.cos((((south + north) / 2) * Math.PI) / 180)) / w;
     k = Math.max(1, Math.min(4, Math.floor(2048 / Math.max(w, h))));
   } else return canvas;
 
@@ -202,9 +243,19 @@ export function clipTo(canvas: OffscreenCanvas, clip: Clip, url: string): Offscr
   const mask = new OffscreenCanvas(w * k, h * k);
   const m = mask.getContext('2d')!;
   m.fill(path, 'evenodd');
-  m.globalCompositeOperation = 'destination-out';
-  m.lineWidth = 2 * k; // in by one pixel of the image
-  m.stroke(path);
+  // Out by TOLERANCE. The placeholder (whose pixels can each cover several
+  // screen pixels) less one of its pixels: zoomed out, in by up to a pixel,
+  // so the outline and not the pixel steps is the edge. Tiles at least half
+  // a pixel out: two images cut exactly at a shared edge each fade over it
+  // (antialiasing), leaving a dotted hairline of basemap between them.
+  const grow = tile ? Math.max(0.5, TOLERANCE / mpp) : TOLERANCE / mpp - 1;
+  m.globalCompositeOperation = grow > 0 ? 'source-over' : 'destination-out';
+  const width = 2 * Math.min(Math.abs(grow), grow > 0 ? Infinity : 1) * k;
+  if (width > 0) {
+    m.lineWidth = width;
+    m.lineJoin = 'round';
+    m.stroke(path);
+  }
 
   const out = k === 1 ? canvas : new OffscreenCanvas(w * k, h * k);
   const ctx = out.getContext('2d')!;
@@ -249,7 +300,11 @@ export async function cleanBlob(blob: Blob, url = ''): Promise<OffscreenCanvas> 
   // and TiTiler has already cut out the surround's index, while their dark
   // colours (forest at 15,23,7) would flood like a black collar and cut
   // notches into the image ("Urb. Usuri - Santa Cruz").
-  if (!pal) cleanEdges(img, /[?&]nodata=255\b/.test(url) ? 'white' : 'black');
+  // Without nodata (Planet, OAM files with an alpha band) the file's own
+  // mask makes the edge: its outermost pixels are clean image, not part
+  // black, so they aren't peeled (that left a 3 px gap where two Planet
+  // scenes cut from one strip meet exactly) but bled a pixel outward.
+  if (!pal) cleanEdges(img, /[?&]nodata=255\b/.test(url) ? 'white' : 'black', /[?&]nodata=/.test(url));
   ctx.putImageData(img, 0, 0);
   return canvas;
 }
