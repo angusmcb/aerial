@@ -70,6 +70,10 @@ export interface MapView {
   setHover(id: string | null): void;
   setDuplicates(ids: string[]): void;
   addShape(f: Footprint, geometry: GeoJSON.Polygon): void;
+  /** Whether the footprint tiles carry this image's real outline (not its bounding box). */
+  hasOutline(id: string): boolean;
+  /** Ground area (m²) inside that outline, once a tile is known to hold all of it. */
+  outlineArea(id: string, exact: Bbox | undefined): number | undefined;
   visibleFootprints(): MapGeoJSONFeature[];
   countVisibleFootprints(): number;
   /** exact: footprints containing the point; near: dots within a few px. */
@@ -747,7 +751,50 @@ export function createMapView(container: string, start: { center: [number, numbe
       const id = String(f.properties._id);
       const b = geometryBbox(f.geometry, extents.get(id));
       if (b) extents.set(id, b);
+      noteOutline(id, f.geometry, (f as { tile?: { z: number } }).tile?.z ?? Math.floor(map.getZoom()));
     }
+  }
+
+  // ---------- the source's own outlines ----------
+  // Vantor, Planet and recent OAM uploads (STAC "oam:footprint_source":
+  // "mask") publish the image's real outline, and the tiles carry it
+  // (simplified at low zooms). Older OAM uploads publish only the bounding
+  // box. A bounding box, and every piece the tiling cuts it into, has only
+  // (near-)horizontal and vertical edges; a real outline doesn't. Compared with the
+  // outline traced from the placeholder, it matched at 0.96-0.98 overlap
+  // (Vantor, recent OAM) and 0.99-1.0 (Planet), the traced one ~3% larger.
+  const outlined = new Set<string>();
+  // Each image's biggest piece seen, for its area once it is known whole.
+  const pieces = new Map<string, { area: number; bbox: Bbox; rings: number[][][] }>();
+  function noteOutline(id: string, g: GeoJSON.Geometry, z: number): void {
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    // One step of the tile's coordinate grid (4096 across), in degrees.
+    const step = 360 / 2 ** Math.min(z, FOOTPRINT_MAX_ZOOM) / 4096;
+    for (const rings of polys) {
+      if (!outlined.has(id) && rings.some((r) => slanted(r, step))) outlined.add(id);
+      const area = ringsArea(rings);
+      const bbox = geometryBbox({ type: 'Polygon', coordinates: rings });
+      if (bbox && area > (pieces.get(id)?.area ?? 0)) pieces.set(id, { area, bbox, rings });
+    }
+  }
+  /** Whether the source gives this image's real outline, not its bounding box. */
+  function hasOutline(id: string): boolean {
+    return outlined.has(id);
+  }
+  /**
+   * Ground area in m² of the source's outline, when it has one and a tile
+   * held all of it: its piece spans the image's exact bounding box (to within
+   * 1%), so the tiling didn't cut it.
+   */
+  function outlineArea(id: string, exact: Bbox | undefined): number | undefined {
+    const p = pieces.get(id);
+    if (!outlined.has(id) || !p || !exact) return undefined;
+    const [w, s, e, n] = exact;
+    const tw = (e - w) * 0.01;
+    const th = (n - s) * 0.01;
+    if (p.bbox[0] > w + tw || p.bbox[2] < e - tw || p.bbox[1] > s + th || p.bbox[3] < n - th) return undefined;
+    const mid = (((s + n) / 2) * Math.PI) / 180;
+    return p.area * 111_320 * Math.cos(mid) * 110_574;
   }
   function updateSmall(force = false): void {
     const z = map.getZoom();
@@ -829,6 +876,8 @@ export function createMapView(container: string, start: { center: [number, numbe
     setHover,
     setDuplicates,
     addShape,
+    hasOutline,
+    outlineArea,
     visibleFootprints,
     countVisibleFootprints,
     footprintsAt,
@@ -909,6 +958,38 @@ function lineOpacity(selectedIds: string[]): ExpressionSpecification {
 }
 
 /** Lng/lat extent of a (tile-clipped) geometry, merged into `into`. */
+/**
+ * A ring with an edge that is clearly neither horizontal nor vertical: more
+ * than about 1° off (and more than a few steps of the tile's grid), and at
+ * least 2% as long as the ring is across, so rounding doesn't count. Older OAM uploads' "bounding box" is the
+ * file's projected rectangle, tilted by a fraction of a degree (0.07° for
+ * "Msimbazi River Delta"), so exact checks would take it for an outline.
+ */
+function slanted(ring: number[][], step: number): boolean {
+  const b = geometryBbox({ type: 'LineString', coordinates: ring });
+  if (!b) return false;
+  const minEdge = 0.02 * Math.hypot(b[2] - b[0], b[3] - b[1]);
+  for (let i = 1; i < ring.length; i++) {
+    const dx = Math.abs(ring[i][0] - ring[i - 1][0]);
+    const dy = Math.abs(ring[i][1] - ring[i - 1][1]);
+    const long = Math.max(dx, dy);
+    // A few grid steps of drift are rounding, however short the edge
+    // (a thin strip's rectangle, 43 steps tall, read as 2% off).
+    if (long >= minEdge && Math.min(dx, dy) > Math.max(0.02 * long, 3 * step)) return true;
+  }
+  return false;
+}
+
+/** Area in square degrees (outer ring less holes); planar, fine at image scale. */
+function ringsArea(rings: number[][][]): number {
+  const one = (r: number[][]) => {
+    let a = 0;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] - r[i][0]) * (r[j][1] + r[i][1]);
+    return Math.abs(a) / 2;
+  };
+  return rings.reduce((sum, r, i) => sum + (i === 0 ? one(r) : -one(r)), 0);
+}
+
 function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
   const b: Bbox = into ? [...into] : [Infinity, Infinity, -Infinity, -Infinity];
   const visit = (c: unknown): void => {

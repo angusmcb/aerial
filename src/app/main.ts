@@ -494,8 +494,23 @@ function abbreviate(n: number): string {
 const buildingCountLabel = (count: number) => `${abbreviate(count)} ${count === 1 ? 'building' : 'buildings'}`;
 
 /** The chips fit within the thumbnail height, including late arrivals. */
+/** Whether the footprint drawn is the image's real outline. Vantor and
+ * Planet always publish one. For OAM, STAC says so ("oam:footprint_source":
+ * "mask", recent uploads) or the tiles' shape does; older uploads publish
+ * only a bounding box. */
+function hasOutline(f: Footprint): boolean {
+  return f.collection !== 'openaerialmap' || items.hasSourceOutline(f) || view.hasOutline(f.id);
+}
+
+/** The image's area: inside the source's outline where it gives one, else
+ * from the placeholder's pixel mask, else the bounding box (an upper bound). */
+function areaOf(f: Footprint): { m2: number; measured: boolean } | undefined {
+  const outline = view.outlineArea(f.id, items.cachedBbox(f));
+  return outline !== undefined ? { m2: outline, measured: true } : items.areaOf(f);
+}
+
 function chipsHtml(f: Footprint): string {
-  const a = items.areaOf(f);
+  const a = areaOf(f);
   const p = items.problemOf(f);
   const country = countries.get(f.id);
   const buildings = buildingCounts.get(`${f.collection}/${f.id}`);
@@ -524,8 +539,10 @@ function updateChips(f: Footprint): void {
 }
 
 // ---------- true outlines ----------
+// Only where the source gives just a bounding box: a real outline from the
+// source is already drawn, and closer than one traced from the mask.
 items.onShape((f, g) => {
-  view.addShape(f, g);
+  if (!hasOutline(f)) view.addShape(f, g);
   updateChips(f); // its area is now measured
 });
 
@@ -1109,7 +1126,8 @@ view.ready.then(async () => {
     // known), or if it is a dot within a few pixels.
     const nearIds = new Set(near.map((f) => String(f.properties._id)));
     let here = sortFootprints(dedupe(uniqueFootprints([...exact, ...near])).kept);
-    here = here.filter((f) => nearIds.has(f.id) || items.hasPixelsAt(f, e.lngLat.lng, e.lngLat.lat) !== false);
+    // (A source outline is already exact: the point is inside it.)
+    here = here.filter((f) => nearIds.has(f.id) || hasOutline(f) || items.hasPixelsAt(f, e.lngLat.lng, e.lngLat.lat) !== false);
     const picked = [...state.selection.keys()].reverse().flatMap((id) => here.filter((f) => f.id === id));
     return [...picked, ...here.filter((f) => !state.selection.has(f.id))];
   }

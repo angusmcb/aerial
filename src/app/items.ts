@@ -281,6 +281,14 @@ export function rememberBbox(f: Footprint, bbox: Bbox): void {
 
 // Repeated list renders can overlap an entire sequence of batches.
 const pendingBounds = new Set<string>();
+/** m², from STAC, for images whose source outline is their pixels. */
+const footprintAreas = new Map<string, number>();
+const sourceOutlines = new Set<string>();
+/** Whether STAC says OAM's footprint is the image's own outline (not its
+ * bounding box): known once its bbox is. */
+export function hasSourceOutline(f: Footprint): boolean {
+  return sourceOutlines.has(key(f));
+}
 export async function fetchBboxes(list: Footprint[]): Promise<void> {
   const missing = list.filter((f) => !bboxes.has(key(f)) && !pendingBounds.has(key(f)));
   for (const f of missing) pendingBounds.add(key(f));
@@ -289,12 +297,20 @@ export async function fetchBboxes(list: Footprint[]): Promise<void> {
     const ids = batch.map((f) => f.id).join(',');
     const cols = [...new Set(batch.map((f) => f.collection))].join(',');
     try {
-      const r = await fetch(`${STAC_URL}/search?ids=${encodeURIComponent(ids)}&collections=${cols}&limit=${batch.length}&fields=id,bbox,collection`);
+      const fields = 'id,bbox,collection,properties.oam:footprint_area,properties.oam:footprint_source';
+      const r = await fetch(`${STAC_URL}/search?ids=${encodeURIComponent(ids)}&collections=${cols}&limit=${batch.length}&fields=${fields}`);
       if (!r.ok) continue;
       const requested = new Map(batch.map(f => [key(f), f]));
       for (const feat of (await r.json()).features ?? []) {
         const f = requested.get(`${feat.collection}/${feat.id}`);
-        if (f && feat.bbox?.length === 4) rememberBbox(f, feat.bbox);
+        if (!f) continue;
+        // OAM's area of the image's own outline ("mask"); not of a bounding
+        // box ("bbox", or older uploads, which say nothing).
+        const area = feat.properties?.['oam:footprint_area'];
+        const outline = feat.properties?.['oam:footprint_source'] === 'mask';
+        if (outline) sourceOutlines.add(key(f));
+        if (outline && typeof area === 'number' && area > 0) footprintAreas.set(key(f), area);
+        if (feat.bbox?.length === 4) rememberBbox(f, feat.bbox);
       }
     } catch {
       /* prefetch is best-effort */
@@ -485,10 +501,13 @@ export function hasPixelsAt(f: Footprint, lng: number, lat: number): boolean | u
 }
 
 /**
- * Ground area in m²: of the image's pixels when its mask is known
- * (`measured`), else of its bounding box.
+ * Ground area in m²: OAM's own area of the image's outline where STAC gives
+ * one, else of the image's pixels when its mask is known (`measured`), else
+ * of its bounding box.
  */
 export function areaOf(f: Footprint): { m2: number; measured: boolean } | undefined {
+  const fromSource = footprintAreas.get(key(f));
+  if (fromSource !== undefined) return { m2: fromSource, measured: true };
   const b = bboxes.get(key(f));
   if (!b) return undefined;
   const [w, s, e, n] = b;
