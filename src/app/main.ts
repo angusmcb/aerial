@@ -31,7 +31,7 @@ import {
 import * as items from './items';
 import { createSearch } from './search';
 import { loadCatalogue } from './catalogue';
-import { buildingsFor, listedBuildingsFor, type Buildings } from './buildings';
+import { buildingsFor, type Buildings } from './buildings';
 
 // Cards load their image only when scrolled into view, so a long list is
 // cheap; the next page is added as the end of the list comes into view.
@@ -834,7 +834,7 @@ const buildingsObserver = new IntersectionObserver((entries, observer) => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     observer.unobserve(target);
-    for (const f of cardsToCheckForBuildings.get(target) ?? []) void listedBuildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
+    for (const f of cardsToCheckForBuildings.get(target) ?? []) void buildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
   }
 }, { root: document.getElementById('content'), rootMargin: '200px 0px' });
 
