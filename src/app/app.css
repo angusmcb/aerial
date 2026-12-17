@@ -80,6 +80,11 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .chips:has(.buildings) { height: 33px; }
 .chip { flex: none; white-space: nowrap; font-size: 11px; line-height: 13px; padding: 1px 6px; border-radius: 3px; background: var(--bg-soft); color: var(--muted); }
 .chip.gsd { background: #eef3fb; color: var(--blue); font-weight: 600; }
+/* One satellite capture's scenes as one card (main.ts, captures.ts): a
+   stacked thumbnail and how many scenes; otherwise it is one image. */
+.card.capture img { box-shadow: 3px -3px 0 -1px #fff, 3px -3px 0 0 var(--line), 6px -6px 0 -1px #fff, 6px -6px 0 0 var(--line); }
+.chip.scenes { background: #f1ecfa; color: #5b3fa0; font-weight: 600; }
+.card.selected .chip.scenes { background: #fff; }
 .more { display: block; margin: 12px auto; padding: 6px 14px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
 
 .empty { padding: 24px 20px; color: var(--muted); }

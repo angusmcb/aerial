@@ -1,4 +1,5 @@
 import { imageNavigation } from './navigation';
+import { groupCaptures } from './captures';
 import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
 import { globeZoomForSize } from './zoom';
@@ -40,6 +41,8 @@ interface State {
   filters: Filters;
   zoom: number;
   visible: Footprint[]; // footprints in view, after filters
+  /** The list's rows: `visible`, with each capture's scenes as one entry. */
+  entries: Entry[];
   hidden: number; // footprints in view the filters hide
   /** In the order picked: the last is the active one. */
   selection: Map<string, Selected>;
@@ -48,6 +51,12 @@ interface State {
 }
 
 type Bbox = [number, number, number, number];
+/** One row of the list: an image, or the scenes of one satellite capture
+ * (captures.ts), which are picked, stepped through and counted together. */
+interface Entry {
+  id: string; // the image's, or `capture:` and its first scene's
+  members: Footprint[]; // in time order
+}
 interface Selected {
   f: Footprint;
   bbox: Bbox | null;
@@ -84,6 +93,7 @@ const state: State = {
   // Older links with lat/lon/z still open where they point.
   zoom: params.has('z') ? Number(params.get('z')) : globeZoom(),
   visible: [],
+  entries: [],
   hidden: 0,
   selection: new Map(),
   limit: PAGE,
@@ -118,14 +128,95 @@ const view = createMapView('map', {
 });
 const map = view.map;
 
+/** Each footprint's extent so far, from the pieces of it the tiles hold
+ * (until its STAC bbox is in): enough to tell whether two Vantor strips, or
+ * two OAM tiles, touch. */
+const extents = new Map<string, Bbox>();
+function extendExtent(id: string, g: GeoJSON.Geometry): void {
+  let b = extents.get(id);
+  const visit = (c: unknown): void => {
+    if (typeof (c as number[])[0] === 'number') {
+      const [x, y] = c as number[];
+      b = b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)] : [x, y, x, y];
+    } else for (const d of c as unknown[]) visit(d);
+  };
+  if ('coordinates' in g) visit(g.coordinates);
+  if (b) extents.set(id, b);
+}
+
 function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
   const seen = new Map<string, Footprint>();
   for (const f of features) {
     const id = String(f.properties._id);
     if (!seen.has(id)) seen.set(id, fromTileProps(f.properties));
+    if (f.properties.collection !== 'planet-opendata') extendExtent(id, f.geometry);
   }
   return [...seen.values()];
 }
+
+// ---------- captures ----------
+const entryOf = new Map<string, Entry>(); // image id -> its row
+const entryById = new Map<string, Entry>();
+const isCapture = (e: Entry) => e.members.length > 1;
+/** Every scene seen in a capture with each image, across views: a capture
+ * partly off screen is still taken out of the selection whole. */
+const mates = new Map<string, Set<string>>();
+const seenScenes = new Map<string, Footprint>(); // every capture scene seen, by id
+function noteMates(members: Footprint[]): void {
+  for (const f of members) seenScenes.set(f.id, f);
+  const all = new Set<string>();
+  for (const f of members) for (const id of mates.get(f.id) ?? [f.id]) all.add(id);
+  for (const id of all) mates.set(id, all);
+}
+/** The list's images, and its rows. */
+function setVisible(list: Footprint[]): void {
+  state.visible = list;
+  entryOf.clear();
+  entryById.clear();
+  // Grouped with the selected images off screen too, so a strip being
+  // panned along links up with the part of it already selected.
+  const inList = new Set(list.map((f) => f.id));
+  const away = selectedImages().filter((f) => !inList.has(f.id));
+  const groups = groupCaptures([...list, ...away], (f) => items.cachedBbox(f) ?? extents.get(f.id));
+  state.entries = groups.flatMap((group) => {
+    if (group.length > 1) noteMates(group);
+    const members = group.filter((f) => inList.has(f.id));
+    if (!members.length) return [];
+    const e: Entry = { id: members.length > 1 ? `capture:${members[0].id}` : members[0].id, members };
+    for (const f of members) entryOf.set(f.id, e);
+    entryById.set(e.id, e);
+    return [e];
+  });
+}
+/**
+ * A capture is one image: selecting any of its scenes selects all those in
+ * view, and more as they come into view (panning along a strip).
+ */
+function growSelectedCaptures(): void {
+  const picked = (f: Footprint) => [...(mates.get(f.id) ?? [f.id])].some((id) => state.selection.has(id));
+  const add = state.entries.flatMap((e) => (e.members.some(picked) ? e.members.filter((f) => !state.selection.has(f.id)) : []));
+  if (add.length) void setSelection([...selectedImages(), ...add], { history: 'replace' });
+}
+/** These images as picks: a capture's scenes together. */
+function picks(fs: Footprint[]): Footprint[][] {
+  const by = new Map<unknown, Footprint[]>();
+  for (const f of fs) {
+    const k = mates.get(f.id) ?? f.id;
+    let g = by.get(k);
+    if (!g) by.set(k, (g = []));
+    g.push(f);
+  }
+  return [...by.values()];
+}
+
+/** The images a pick of `f` stands for: every scene seen in its capture
+ * (in view or not), or itself. */
+const captureOf = (f: Footprint): Footprint[] => {
+  const ids = mates.get(f.id);
+  return ids ? [...ids].map((id) => seenScenes.get(id) ?? f) : [f];
+};
+/** Exactly these images, and nothing else, are selected. */
+const selectionIs = (fs: Footprint[]) => state.selection.size === fs.length && fs.every((f) => state.selection.has(f.id));
 
 /** The list is always newest first. */
 /** Selected images stay in the list while on screen and passing the
@@ -175,7 +266,7 @@ function backToImages(): void {
       map.easeTo({ ...camera, duration: Math.min(1400, 400 + distance * 85) });
     }
     state.zoom = listView.camera.zoom;
-    state.visible = sortFootprints(listView.visible);
+    setVisible(sortFootprints(listView.visible));
     state.hidden = listView.hidden;
   }
   void select(null);
@@ -203,7 +294,8 @@ function refreshFromMap(): void {
     }
     stopFinding();
   }
-  state.visible = sortFootprints(withSelected(kept));
+  setVisible(sortFootprints(withSelected(kept)));
+  growSelectedCaptures();
   // Only short lists display a filtered-out count. The unfiltered query
   // can be more expensive than the list query itself at globe zoom.
   state.hidden = state.visible.length < 2 ? Math.max(0, view.countVisibleFootprints() - unique.length) : 0;
@@ -238,6 +330,12 @@ const scheduleRefresh = () => {
  */
 let flyingToSelected = false;
 const IMAGE_ZOOM_LIMIT = 17;
+
+/** The list row of the last image picked. */
+const activeEntry = () => {
+  const a = active();
+  return a ? entryOf.get(a.f.id) : undefined;
+};
 
 /** The last image picked, or none. */
 function active(): Selected | undefined {
@@ -290,13 +388,13 @@ map.on('movestart', (e) => {
  * (and Tab) carry on from it rather than from wherever the focus was. */
 function focusSelected(): void {
   const a = active();
-  if (a) cardCache.get(a.f.id)?.focus({ preventScroll: true });
+  if (a) cardFor(a.f.id)?.focus({ preventScroll: true });
 }
 
 /** Scroll the active image's card into view, if it's in the list. */
 function revealSelected(): void {
   const a = active();
-  if (a) cardCache.get(a.f.id)?.scrollIntoView({ block: 'nearest' });
+  if (a) cardFor(a.f.id)?.scrollIntoView({ block: 'nearest' });
 }
 
 /** Select just this image, or none. */
@@ -304,10 +402,9 @@ function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promise<voi
   return setSelection(f ? [f] : [], opts);
 }
 
-/** Add an image to the selection, or take it out. */
+/** Add an image (its whole capture) to the selection, or take it out. */
 function toggle(f: Footprint): Promise<void> {
-  const rest = selectedImages().filter((s) => s.id !== f.id);
-  return setSelection(state.selection.has(f.id) ? rest : [...rest, f], { history: 'replace' });
+  return toggleAll(captureOf(f));
 }
 
 /**
@@ -319,6 +416,8 @@ function toggle(f: Footprint): Promise<void> {
  * one is drawn, so switching never shows a blank frame.
  */
 async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: 'push' | 'replace' } = {}): Promise<void> {
+  // Each image with the rest of its capture (from a link or search too).
+  fs = [...new Map(fs.flatMap(captureOf).map((f) => [f.id, f])).values()];
   stopFinding();
   stopGlobe();
   const ids = fs.map((f) => f.id);
@@ -422,8 +521,8 @@ async function load(s: Selected, opts: { zoom: boolean }): Promise<void> {
  * placeholder) first in the prefetch queue, and their tiles for this view
  * in the browser cache, so ‹ and › switch without waiting. */
 function preloadNeighbours(f: Footprint): void {
-  const { previous, next } = imageNavigation(state.visible, f.id);
-  const around = [next, previous].filter((s): s is Footprint => !!s);
+  const { previous, next } = imageNavigation(state.entries, entryOf.get(f.id)?.id ?? '');
+  const around = [next, previous].flatMap((e) => e?.members.slice(0, 4) ?? []);
   items.prefetchFirst([f, ...around]); // f too: a linked image may not be in the list yet
   for (const s of around) {
     void items.nodataFor(s, 15_000).then((nodata) => view.warmTiles(s, items.cachedBbox(s), nodata));
@@ -435,12 +534,12 @@ function preloadNeighbours(f: Footprint): void {
  * at the top), selected on its own. The list only holds images in view, so
  * the map stays put, unless it's very zoomed out: then it zooms to the image. */
 async function stepImage(direction: 'previous' | 'next'): Promise<void> {
-  const target = imageNavigation(state.visible, active()?.f.id ?? '')[direction];
+  const target = imageNavigation(state.entries, activeEntry()?.id ?? '')[direction];
   if (!target) return;
   // Past the cards drawn so far: draw the next page, so its card is there.
-  const i = state.visible.indexOf(target);
+  const i = state.entries.indexOf(target);
   if (i >= state.limit) state.limit = Math.ceil((i + 1) / PAGE) * PAGE;
-  const done = select(target, { zoom: veryZoomedOut() });
+  const done = setSelection(target.members, { zoom: veryZoomedOut() });
   revealSelected();
   await done;
 }
@@ -449,9 +548,11 @@ async function stepImage(direction: 'previous' | 'next'): Promise<void> {
 // A 16-bit image's stretch can arrive after its card (or the map preview) was
 // drawn without it; redraw those.
 items.onRenderChange((f) => {
-  const el = cardCache.get(f.id);
-  const img = el?.querySelector('img');
-  if (el && img) {
+  const e = entryOf.get(f.id);
+  const capture = e && isCapture(e) && e.members[0] === f ? cardCache.get(e.id) : undefined;
+  for (const el of [cardCache.get(f.id), capture]) {
+    const img = el?.querySelector('img');
+    if (!el || !img) continue;
     img.removeAttribute('src');
     img.dataset.cleanSrc = items.cardThumbUrl(f);
     observeCleanImages(el);
@@ -534,10 +635,32 @@ function showBuildingCount(f: Footprint, buildings: Buildings | null): void {
   updateChips(f);
 }
 
-/** Redraw one image's chips in place. */
+/** A capture's chips: its scenes' resolution, how many, and their combined
+ * area and buildings (once known for all of them). */
+function captureChipsHtml(e: Entry): string {
+  const f = e.members[0];
+  const areas = e.members.map(areaOf);
+  const area = areas.every(Boolean) ? { m2: areas.reduce((n, a) => n + a!.m2, 0), measured: areas.every((a) => a!.measured) } : undefined;
+  const counts = e.members.map((m) => buildingCounts.get(`${m.collection}/${m.id}`));
+  const buildings = counts.every((n) => n !== undefined) ? counts.reduce((n, c) => n! + c!, 0) : undefined;
+  const country = countries.get(f.id);
+  return [
+    `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
+    `<span class="chip scenes" title="Delivered as ${e.members.length} scenes from one satellite pass, shown together">${e.members.length} scenes</span>`,
+    area ? `<span class="chip" title="${area.measured ? 'Area covered by the image' : 'Area of the bounding boxes: the image covers no more than this'}">${fmtArea(area.m2)}</span>` : '',
+    `<span class="chip">${platformLabel(f.platform)}</span>`,
+    country ? `<span class="chip country" title="${esc(country)}: approximate country at the first scene's centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
+    buildings ? `<span class="chip buildings" title="${buildings.toLocaleString()} detected buildings">${buildingCountLabel(buildings)}</span>` : '',
+  ].join('');
+}
+
+/** Redraw one image's chips in place, and its capture's. */
 function updateChips(f: Footprint): void {
   const chips = cardCache.get(f.id)?.querySelector('.chips');
   if (chips) chips.innerHTML = chipsHtml(f);
+  const e = entryOf.get(f.id);
+  const captureChips = e && isCapture(e) ? cardCache.get(e.id)?.querySelector('.chips') : undefined;
+  if (captureChips) captureChips.innerHTML = captureChipsHtml(e!);
 }
 
 // ---------- true outlines ----------
@@ -567,6 +690,18 @@ function renderFilters(): void {
   document
     .querySelectorAll<HTMLSelectElement>('#filters select')
     .forEach((s) => s.classList.toggle('active', s.value !== DEFAULT_FILTERS[s.dataset.filter as keyof typeof DEFAULT_FILTERS]));
+}
+
+function captureCard(e: Entry): string {
+  const f = e.members[0];
+  const thumb = `<img data-clean-src="${esc(items.cardThumbUrl(f))}" alt="" decoding="async" />`;
+  return `<li class="card capture" data-id="${esc(e.id)}" tabindex="0">
+    ${thumb}
+    <div class="meta">
+      <div class="title" title="${esc(f.title)}">${esc(displayTitle(f))}</div>
+      <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
+      <div class="chips">${captureChipsHtml(e)}</div>
+    </div></li>`;
 }
 
 function card(f: Footprint): string {
@@ -657,28 +792,30 @@ function renderList(): string {
 // moves only add, remove or reorder nodes.
 const LIST = '__list__';
 const cardCache = new Map<string, HTMLLIElement>();
-const cardsToCheckForBuildings = new WeakMap<Element, Footprint>();
+const cardsToCheckForBuildings = new WeakMap<Element, Footprint[]>();
 const buildingsObserver = new IntersectionObserver((entries, observer) => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     observer.unobserve(target);
-    const f = cardsToCheckForBuildings.get(target);
-    if (f) void listedBuildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
+    for (const f of cardsToCheckForBuildings.get(target) ?? []) void listedBuildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
   }
 }, { root: document.getElementById('content'), rootMargin: '200px 0px' });
 
 // Load boundaries only when the first list card has coordinates. The map
 // can keep drawing while the worker decodes and indexes the atlas.
 let countryWorker: Worker | undefined;
+const countryRequested = new Set<string>();
 function updateCountry(f: Footprint): void {
-  const el = cardCache.get(f.id);
+  const e = entryOf.get(f.id);
+  // Only for images with a card: their own, or (first scene) their capture's.
+  const carded = cardCache.has(f.id) || (!!e && isCapture(e) && e.members[0] === f && cardCache.has(e.id));
   const bounds = items.cachedBbox(f);
-  if (!el || !bounds || el.dataset.countryRequested) return;
+  if (!carded || !bounds || countryRequested.has(f.id)) return;
   if (!countryWorker) {
     countryWorker = new CountryWorker();
     countryWorker.onmessage = ({ data }) => showCountry(data.id, data.name);
   }
-  el.dataset.countryRequested = 'true';
+  countryRequested.add(f.id);
   countryWorker.postMessage({ id: f.id, bounds });
 }
 
@@ -703,11 +840,40 @@ function cardElement(f: Footprint): HTMLLIElement {
     updateCountry(f);
     observeCleanImages(el);
     if (!buildingCounts.has(`${f.collection}/${f.id}`)) {
-      cardsToCheckForBuildings.set(el, f);
+      cardsToCheckForBuildings.set(el, [f]);
       buildingsObserver.observe(el);
     }
   }
   return el;
+}
+
+/** A capture's card. Remade when its scenes in the list change (panning
+ * can bring more of a strip into view). */
+function captureElement(e: Entry): HTMLLIElement {
+  const scenes = e.members.map((f) => f.id).join(',');
+  let el = cardCache.get(e.id);
+  if (el?.dataset.scenes !== scenes) {
+    if (el) buildingsObserver.unobserve(el);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = captureCard(e).trim();
+    el = tpl.content.firstElementChild as HTMLLIElement;
+    el.dataset.scenes = scenes;
+    cardCache.set(e.id, el);
+    updateCountry(e.members[0]);
+    observeCleanImages(el);
+    const unknown = e.members.filter((f) => !buildingCounts.has(`${f.collection}/${f.id}`));
+    if (unknown.length) {
+      cardsToCheckForBuildings.set(el, unknown);
+      buildingsObserver.observe(el);
+    }
+  }
+  return el;
+}
+
+/** The card an image shows in: its own, or its capture's while closed. */
+function cardFor(id: string): HTMLLIElement | undefined {
+  const e = entryOf.get(id);
+  return e && isCapture(e) ? cardCache.get(e.id) : cardCache.get(id);
 }
 
 // Adds the next page once the end of the list is near (the button stays for
@@ -731,7 +897,7 @@ function visibleTop(el: HTMLElement, content: HTMLElement): number | null {
  * the card isn't in the list. */
 function rememberAnchor(): void {
   const id = active()?.f.id;
-  const el = id ? cardCache.get(id) : undefined;
+  const el = id ? cardFor(id) : undefined;
   const content = $('#content');
   if (!id || !el || !content.contains(el)) return;
   const top = visibleTop(el, content);
@@ -745,30 +911,31 @@ function reconcileList(content: HTMLElement): void {
     content.innerHTML = '<ul class="cards"></ul><div class="more-slot"></div>';
     ul = content.querySelector<HTMLUListElement>(':scope > ul.cards')!;
   }
-  const list = state.visible;
+  const list = state.entries;
   const sel = active()?.f.id;
   // The active card holds its place on screen while cards come and go
   // around it (the map moved to it, or was panned): measured before, and the
   // list scrolled by however far it moved. If the list was briefly replaced
   // (Loading imagery… while the view's footprints arrive), the place it last
   // had is used.
-  const selEl = sel ? cardCache.get(sel) : undefined;
+  const selEl = sel ? cardFor(sel) : undefined;
   const top = () => selEl!.getBoundingClientRect().top - content.getBoundingClientRect().top;
   if (selAnchor && selAnchor.id !== sel) selAnchor = null;
   const anchor = selEl?.parentElement === ul ? visibleTop(selEl, content) : selAnchor?.top ?? null;
-  const at = sel ? list.findIndex((f) => f.id === sel) : -1;
+  const at = sel ? list.findIndex((e) => e.members.some((f) => f.id === sel)) : -1;
   if (anchor !== null && at >= state.limit) state.limit = Math.ceil((at + 1) / PAGE) * PAGE;
-  const shown = list.slice(0, state.limit);
-  void items.fetchBboxes(list.slice(0, Math.max(state.limit, PAGE * 2)));
-  shown.forEach((f, i) => {
-    const el = cardElement(f);
-    const picked = state.selection.has(f.id);
+  const entries = list.slice(0, state.limit);
+  void items.fetchBboxes(list.slice(0, Math.max(state.limit, PAGE * 2)).flatMap((e) => e.members));
+  entries.forEach((e, i) => {
+    const el = isCapture(e) ? captureElement(e) : cardElement(e.members[0]);
+    const picked = e.members.some((f) => state.selection.has(f.id));
     el.classList.toggle('selected', picked);
     el.setAttribute('aria-current', String(picked));
     if (ul.children[i] !== el) ul.insertBefore(el, ul.children[i] ?? null);
   });
-  while (ul.children.length > shown.length) ul.lastElementChild!.remove();
-  if (anchor !== null && selEl!.parentElement === ul) content.scrollTop += top() - anchor;
+  while (ul.children.length > entries.length) ul.lastElementChild!.remove();
+  // (Not if its card changed: a capture opened or closed under it.)
+  if (anchor !== null && selEl?.parentElement === ul) content.scrollTop += top() - anchor;
   rememberAnchor();
   const rest = list.length - state.limit;
   const slot = content.querySelector<HTMLElement>('.more-slot')!;
@@ -776,7 +943,7 @@ function reconcileList(content: HTMLElement): void {
   moreObserver.disconnect();
   if (rest > 0) moreObserver.observe(slot);
   if (cardCache.size > 600) {
-    const keep = new Set(list.map((f) => f.id));
+    const keep = new Set(list.flatMap((e) => [e.id, ...e.members.map((f) => f.id)]));
     for (const [id, el] of cardCache) {
       if (keep.has(id)) continue;
       buildingsObserver.unobserve(el);
@@ -809,9 +976,9 @@ function renderBuildingsChip(): void {
 function renderSidebar(): void {
   const countLabel = $('#count');
   countLabel.hidden = listLoading();
-  const count = state.visible.length;
+  const count = state.entries.length;
   // Previous/next beside the count: through the list, in its order.
-  const nav = imageNavigation(state.visible, active()?.f.id ?? '');
+  const nav = imageNavigation(state.entries, activeEntry()?.id ?? '');
   $<HTMLButtonElement>('#prev-image').disabled = count < 2 || !nav.previous;
   $<HTMLButtonElement>('#next-image').disabled = count < 2 || !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
@@ -853,9 +1020,12 @@ function offscreen(f: Footprint): boolean {
 }
 function renderSelectionBar(): void {
   const el = $('#selection-bar');
-  const n = state.selection.size;
-  const out = selectedImages().filter(outOfView).length;
-  const text = !n || (n === 1 && !out) ? ''
+  // A capture's scenes count as one image, out of the list only if all are.
+  const groups = picks(selectedImages());
+  const n = groups.length;
+  const out = groups.filter((g) => g.every(outOfView)).length;
+  const one = n === 1;
+  const text = !n || (one && !out) ? ''
     : n === 1 ? 'The selected image isn’t in the list'
     : `${n} images selected${out ? ` · ${out} not in the list` : ''}`;
   if (text === selectionBarFor) return;
@@ -922,6 +1092,29 @@ function openCard(f: Footprint, e: Modifiers) {
   if (state.selection.size === 1 && state.selection.has(f.id)) return zoomToSelected();
   void select(f, { zoom: veryZoomedOut() });
 }
+/** The same for a capture's card, with all its scenes. */
+function openCapture(c: Entry, e: Modifiers) {
+  if (adding(e)) return void toggleAll(c.members);
+  if (selectionIs(captureOf(c.members[0]))) return zoomToSelected();
+  void setSelection(c.members, { zoom: veryZoomedOut() });
+}
+/** Add these images to the selection, or take them out (with the rest of
+ * their captures) if all are in it. */
+function toggleAll(fs: Footprint[]): Promise<void> {
+  fs = fs.flatMap(captureOf);
+  const ids = new Set(fs.map((f) => f.id));
+  const rest = selectedImages().filter((s) => !ids.has(s.id));
+  return setSelection(fs.every((f) => state.selection.has(f.id)) ? rest : [...rest, ...fs], { history: 'replace' });
+}
+/** What a card's id stands for: a capture, or an image in the list. */
+function cardTarget(el: HTMLElement | null): { capture?: Entry; image?: Footprint } {
+  const id = el?.closest<HTMLElement>('.card')?.dataset.id;
+  if (!id) return {};
+  const e = entryById.get(id);
+  if (e && isCapture(e)) return { capture: e };
+  const image = state.visible.find((v) => v.id === id);
+  return image ? { image } : {};
+}
 function veryZoomedOut(): boolean {
   return map.getZoom() < 3;
 }
@@ -967,20 +1160,19 @@ function onLongPress(el: HTMLElement, fire: (x: number, y: number, target: Event
 
 const sidebar = $('#sidebar');
 onLongPress($('#content'), (_x, _y, target) => {
-  const id = (target as HTMLElement | null)?.closest<HTMLElement>('.card')?.dataset.id;
-  const f = id && state.visible.find((v) => v.id === id);
-  if (!f) return false;
-  void toggle(f);
-  return true;
+  const { capture, image } = cardTarget(target as HTMLElement | null);
+  if (capture) void toggleAll(capture.members);
+  else if (image) void toggle(image);
+  return !!(capture || image);
 });
 sidebar.addEventListener('click', (e) => {
   if (afterLongPress()) return;
   const el = e.target as HTMLElement;
-  const action = el.closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action) return void onAction(action);
-  const id = el.closest<HTMLElement>('.card')?.dataset.id;
-  const f = id && state.visible.find((v) => v.id === id);
-  if (f) openCard(f, e);
+  const button = el.closest<HTMLElement>('[data-action]');
+  if (button) return void onAction(button.dataset.action!);
+  const { capture, image } = cardTarget(el);
+  if (capture) openCapture(capture, e);
+  else if (image) openCard(image, e);
 });
 // A double-click on a card zooms to it, and a shift-click adds it; neither
 // should also select the card's words. (A plain press-and-drag still does.)
@@ -988,19 +1180,25 @@ sidebar.addEventListener('mousedown', (e) => {
   if ((e.detail > 1 || e.shiftKey) && (e.target as HTMLElement).closest('.card')) e.preventDefault();
 });
 sidebar.addEventListener('keydown', (e) => {
-  const action = (e.target as HTMLElement).closest<HTMLElement>('[data-action]')?.dataset.action;
-  if (action && e.key === 'Enter') return void onAction(action);
-  const id = (e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id;
-  const f = id && state.visible.find((v) => v.id === id);
-  if (f && e.key === 'Enter') openCard(f, e);
+  const button = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
+  if (button && e.key === 'Enter') return void onAction(button.dataset.action!);
+  if (e.key !== 'Enter') return;
+  const { capture, image } = cardTarget(e.target as HTMLElement);
+  if (capture) openCapture(capture, e);
+  else if (image) openCard(image, e);
 });
-/** Hovered, so likely to be picked next: warm it (beyond the prefetch cap). */
+/** Hovered, so likely to be picked next: highlight it (with its capture's
+ * other scenes) and warm it (beyond the prefetch cap). */
 function hovered(id: string | null): void {
-  view.setHover(id);
-  const f = id ? state.visible.find((v) => v.id === id) : undefined;
-  if (f) items.prefetchFirst([f]);
+  const e = id ? entryById.get(id) ?? entryOf.get(id) : undefined;
+  const image = id ? state.visible.find((v) => v.id === id) : undefined;
+  const fs = e ? e.members : image ? [image] : [];
+  view.setHover(fs.length ? fs.map((f) => f.id) : id);
+  if (fs.length) items.prefetchFirst(fs.slice(0, 6));
 }
-sidebar.addEventListener('mouseover', (e) => hovered((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null));
+sidebar.addEventListener('mouseover', (e) => {
+  hovered((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null);
+});
 sidebar.addEventListener('mouseleave', () => view.setHover(null));
 $('#buildings-chip').addEventListener('click', () => {
   state.showBuildings = !state.showBuildings;
@@ -1146,7 +1344,7 @@ view.ready.then(async () => {
   function clickTarget(here: Footprint[], add: boolean): Footprint | undefined {
     if (add) return here.find((f) => !state.selection.has(f.id)) ?? here[0];
     const top = here[0];
-    return top && !(state.selection.size === 1 && state.selection.has(top.id)) ? top : undefined;
+    return top && !selectionIs(captureOf(top)) ? top : undefined;
   }
   // Shift-drag would draw a zoom box; shift is for adding images here.
   map.boxZoom.disable();
@@ -1173,10 +1371,12 @@ view.ready.then(async () => {
       hoverTarget();
     });
   }
+  /** A click picks the image (with its whole capture); shift adds it or
+   * takes it out. */
   function pick(f: Footprint, add: boolean): void {
     const done = add ? toggle(f) : select(f);
     void done.then(() => {
-      if (state.selection.has(f.id)) cardCache.get(f.id)?.scrollIntoView({ block: 'nearest' });
+      if (state.selection.has(f.id)) cardFor(f.id)?.scrollIntoView({ block: 'nearest' });
       hoverTarget();
     });
   }
@@ -1205,9 +1405,9 @@ view.ready.then(async () => {
     // After MapLibre has finished with the event, which would stop a move
     // started inside it.
     setTimeout(() => {
-      const only = state.selection.size === 1 ? state.selection.get(f.id) : undefined;
-      if (only?.bbox) zoomToSelected();
-      else void select(f, { zoom: true }).then(revealSelected);
+      const fs = captureOf(f);
+      if (selectionIs(fs) && fs.every((g) => state.selection.get(g.id)?.bbox)) zoomToSelected();
+      else void setSelection(fs, { zoom: true }).then(revealSelected);
     });
   });
 

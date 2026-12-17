@@ -67,7 +67,8 @@ export interface MapView {
   /** Take every image not in `keep` off the map now. */
   hideImages(keep: string[]): void;
   setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void;
-  setHover(id: string | null): void;
+  /** Highlight these images' outlines (one image, or a capture's scenes). */
+  setHover(ids: string | string[] | null): void;
   setDuplicates(ids: string[]): void;
   addShape(f: Footprint, geometry: GeoJSON.Polygon): void;
   /** Whether the footprint tiles carry this image's real outline (not its bounding box). */
@@ -347,7 +348,7 @@ export function createMapView(container: string, start: { center: [number, numbe
     }
     alignLabels();
   });
-  let hoverId: string | null = null;
+  let hoverIds: string[] = [];
   /** The selected images on the map, bottom to top. */
   interface Shown { f: Footprint; source: string; thumb: string | null; covered: boolean; outgoing?: Shown }
   const shown = new Map<string, Shown>();
@@ -650,15 +651,16 @@ export function createMapView(container: string, start: { center: [number, numbe
     syncThumbs();
   }
 
-  function setHover(id: string | null): void {
-    if (hoverId === id) return;
+  function setHover(ids: string | string[] | null): void {
+    const next = ids === null ? [] : typeof ids === 'string' ? [ids] : ids;
+    if (next.join('\n') === hoverIds.join('\n')) return;
     const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
-    if (hoverId) {
-      map.setFeatureState({ ...target, id: hoverId }, { hover: false });
-      map.setFeatureState({ source: 'shapes', id: hoverId }, { hover: false });
+    for (const id of hoverIds) {
+      map.setFeatureState({ ...target, id }, { hover: false });
+      map.setFeatureState({ source: 'shapes', id }, { hover: false });
     }
-    hoverId = id;
-    if (id) {
+    hoverIds = next;
+    for (const id of next) {
       map.setFeatureState({ ...target, id }, { hover: true });
       map.setFeatureState({ source: 'shapes', id }, { hover: true });
     }
@@ -693,7 +695,7 @@ export function createMapView(container: string, start: { center: [number, numbe
         map.setFeatureState({ ...target, id }, { shaped: true });
         if (dupIds.has(id)) map.setFeatureState({ source: 'shapes', id }, { dup: true });
       }
-      if (hoverId) map.setFeatureState({ source: 'shapes', id: hoverId }, { hover: true });
+      for (const id of hoverIds) map.setFeatureState({ source: 'shapes', id }, { hover: true });
     };
     map.on('sourcedata', onLoad);
   }
