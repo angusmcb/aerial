@@ -35,7 +35,7 @@ export interface Footprint {
   alsoIn?: Footprint[];
   /** From the notable feed: the GDACS disaster it falls in, and how many
    * images its group (one uploader's week, or one satellite event) holds. */
-  notable?: { event?: string; group: number; satellite: boolean };
+  notable?: { event?: string; group: number; satellite: boolean; groupBbox?: [number, number, number, number] };
 }
 
 const https = (u: unknown): string | null => (typeof u === 'string' && u ? u.replace(/^http:\/\//, 'https://') : null);
@@ -110,6 +110,8 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
         event: typeof p.notable.event?.name === 'string' ? p.notable.event.name : undefined,
         group: Number(p.notable.group?.size) || 1,
         satellite: String(p.notable.group?.key ?? '').startsWith(f.collection) && f.collection !== 'openaerialmap',
+        groupBbox: Array.isArray(p.notable.group?.bbox) && p.notable.group.bbox.length === 4 && p.notable.group.bbox.every(Number.isFinite)
+          ? p.notable.group.bbox : undefined,
       },
     }),
   };
@@ -322,23 +324,31 @@ export function catalogId(f: Footprint): string | null {
  */
 export function dedupe(list: Footprint[]): { kept: Footprint[]; hidden: Footprint[] } {
   const groups = new Map<string, Footprint[]>();
-  const kept: Footprint[] = [];
   for (const f of list) {
     const id = catalogId(f);
-    if (!id) kept.push(f);
-    else groups.set(id, [...(groups.get(id) ?? []), f]);
+    if (id) groups.set(id, [...(groups.get(id) ?? []), f]);
   }
+  // In the list's order: a group where its first image was (the notable
+  // list's order is its ranking).
+  const kept: Footprint[] = [];
   const hidden: Footprint[] = [];
-  for (const group of groups.values()) {
+  for (const f of list) {
+    const id = catalogId(f);
+    const group = id ? groups.get(id)! : null;
+    if (!group) {
+      kept.push(f);
+      continue;
+    }
+    if (group[0] !== f) continue;
     // Only a Vantor original stands in for the others: it is the whole
     // scene. OAM uploads sharing a catalog ID without one are often tiles of
     // that scene (up to 17 files around Anguilla), so they all stay.
-    const original = group.find((f) => f.collection === 'vantor-opendata');
+    const original = group.find((g) => g.collection === 'vantor-opendata');
     if (!original) {
       kept.push(...group);
       continue;
     }
-    const rest = group.filter((f) => f !== original);
+    const rest = group.filter((g) => g !== original);
     kept.push(rest.length ? { ...original, alsoIn: rest } : original);
     hidden.push(...rest);
   }

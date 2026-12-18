@@ -406,7 +406,20 @@ function selectionBbox(): Bbox | null {
   return b;
 }
 
-function zoomToSelected(bbox = selectionBbox()): void {
+/** An image picked from the notable list that stands for a group (an
+ * uploader's week, a satellite event): the first flight goes to the whole
+ * group, so its other images are in view, rather than to the one image. */
+let groupView: { id: string; bbox: Bbox } | null = null;
+
+/** The selection's box, or the group's around it (see groupView). */
+function landingBbox(): Bbox | null {
+  const b = selectionBbox();
+  if (!b || !groupView || !state.selection.has(groupView.id)) return b;
+  const g = groupView.bbox;
+  return [Math.min(b[0], g[0]), Math.min(b[1], g[1]), Math.max(b[2], g[2]), Math.max(b[3], g[3])];
+}
+
+function zoomToSelected(bbox = landingBbox()): void {
   if (!bbox || !state.selection.size) {
     flyingToSelected = false;
     return;
@@ -423,6 +436,7 @@ function zoomToSelected(bbox = selectionBbox()): void {
   fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true });
   const landed = () => {
     flyingToSelected = false;
+    groupView = null; // once: zooming to it again (Enter, the button) goes to the image
     refreshFromMap(); // the list for where it landed
   };
   if (map.isMoving()) map.once('moveend', landed);
@@ -467,6 +481,11 @@ function toggle(f: Footprint): Promise<void> {
 async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: 'push' | 'replace' } = {}): Promise<void> {
   // Each image with the rest of its capture (from a link or search too).
   fs = [...new Map(fs.flatMap(captureOf).map((f) => [f.id, f])).values()];
+  // Picked from the notable list (one image, or one capture's scenes): land
+  // on its group, if it stands for one.
+  const noted = listIsNewest ? fs.find((f) => notableNotes.get(`${f.collection}/${f.id}`)?.groupBbox) : undefined;
+  const oneCapture = new Set(fs.map((f) => captureOf(f)[0]?.id ?? f.id)).size === 1;
+  groupView = noted && oneCapture ? { id: noted.id, bbox: notableNotes.get(`${noted.collection}/${noted.id}`)!.groupBbox! } : null;
   stopFinding();
   stopGlobe();
   const ids = fs.map((f) => f.id);
