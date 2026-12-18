@@ -698,16 +698,14 @@ function groupShown(f: Footprint, n: NonNullable<Footprint['notable']>): { count
   return { count, bbox };
 }
 
-/** On the notable list: the disaster an image falls in, and how many of its
- * group's images the filters pass. */
+/** On the notable list: how many of an image's group the filters pass. */
 function notableChipsHtml(f: Footprint): string {
   const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
   if (!n) return '';
   const { count } = groupShown(f, n);
   const more = count > 1
     ? `<span class="chip scenes" title="${count} images ${n.satellite ? 'of this event' : 'from this uploader that week'}${count < n.group ? ` (${n.group} without the filters)` : ''}; this is the one picked">${count} images</span>` : '';
-  const event = n.event ? `<span class="chip event" title="Within a GDACS disaster alert: ${esc(n.event)}">${esc(n.event)}</span>` : '';
-  return event + more;
+  return more;
 }
 
 function chipsHtml(f: Footprint): string {

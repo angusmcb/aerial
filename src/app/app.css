@@ -85,8 +85,6 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .card.capture img { box-shadow: 3px -3px 0 -1px #fff, 3px -3px 0 0 var(--line), 6px -6px 0 -1px #fff, 6px -6px 0 0 var(--line); }
 .chip.scenes { background: #f1ecfa; color: #5b3fa0; font-weight: 600; }
 .card.selected .chip.scenes { background: #fff; }
-.chip.event { background: #fdecea; color: #a8321f; font-weight: 600; max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
-.card.selected .chip.event { background: #fff; }
 .more { display: block; margin: 12px auto; padding: 6px 14px; border: 1px solid var(--line); border-radius: 4px; background: #fff; cursor: pointer; }
 
 .empty { padding: 24px 20px; color: var(--muted); }

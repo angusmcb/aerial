@@ -36,9 +36,9 @@ export interface Footprint {
   fileSize: number | null;
   /** The same scene under another catalogue entry (see dedupe). */
   alsoIn?: Footprint[];
-  /** From the notable feed: the GDACS disaster it falls in, and how many
-   * images its group (one uploader's week, or one satellite event) holds. */
-  notable?: { event?: string; group: number; satellite: boolean; groupBbox?: [number, number, number, number]; members?: GroupMember[] };
+  /** From the notable feed: its group (one uploader's week, or one
+   * satellite event): how many images, their box and the images themselves. */
+  notable?: { group: number; satellite: boolean; groupBbox?: [number, number, number, number]; members?: GroupMember[] };
 }
 
 const https = (u: unknown): string | null => (typeof u === 'string' && u ? u.replace(/^http:\/\//, 'https://') : null);
@@ -110,7 +110,6 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
     fileSize: f.assets?.visual?.['file:size'] ?? null,
     ...(p.notable && {
       notable: {
-        event: typeof p.notable.event?.name === 'string' ? p.notable.event.name : undefined,
         group: Number(p.notable.group?.size) || 1,
         satellite: String(p.notable.group?.key ?? '').startsWith(f.collection) && f.collection !== 'openaerialmap',
         groupBbox: Array.isArray(p.notable.group?.bbox) && p.notable.group.bbox.length === 4 && p.notable.group.bbox.every(Number.isFinite)
