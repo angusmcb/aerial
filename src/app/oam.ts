@@ -14,6 +14,9 @@ export const FOOTPRINT_LAYER = 'globalcoverage';
 /** Full-resolution TiTiler tiles start here; below it the 512 px placeholder stands in. */
 export const PREVIEW_MIN_ZOOM = 10;
 
+/** One image of a notable group: enough for the filters and the camera. */
+export interface GroupMember { id: string; gsd: number | null; date: string; platform: string; bbox: [number, number, number, number] | null }
+
 export interface Footprint {
   id: string;
   collection: string;
@@ -35,7 +38,7 @@ export interface Footprint {
   alsoIn?: Footprint[];
   /** From the notable feed: the GDACS disaster it falls in, and how many
    * images its group (one uploader's week, or one satellite event) holds. */
-  notable?: { event?: string; group: number; satellite: boolean; groupBbox?: [number, number, number, number] };
+  notable?: { event?: string; group: number; satellite: boolean; groupBbox?: [number, number, number, number]; members?: GroupMember[] };
 }
 
 const https = (u: unknown): string | null => (typeof u === 'string' && u ? u.replace(/^http:\/\//, 'https://') : null);
@@ -112,6 +115,15 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
         satellite: String(p.notable.group?.key ?? '').startsWith(f.collection) && f.collection !== 'openaerialmap',
         groupBbox: Array.isArray(p.notable.group?.bbox) && p.notable.group.bbox.length === 4 && p.notable.group.bbox.every(Number.isFinite)
           ? p.notable.group.bbox : undefined,
+        members: Array.isArray(p.notable.group?.members)
+          ? p.notable.group.members.filter((m: any) => Array.isArray(m) && m.length === 5).map((m: any): GroupMember => ({
+            id: String(m[0]),
+            gsd: typeof m[1] === 'number' ? m[1] : null,
+            date: String(m[2] ?? ''),
+            platform: String(m[3] ?? ''),
+            bbox: Array.isArray(m[4]) && m[4].length === 4 && m[4].every(Number.isFinite) ? [m[4][0], m[4][1], m[4][2], m[4][3]] : null,
+          }))
+          : undefined,
       },
     }),
   };

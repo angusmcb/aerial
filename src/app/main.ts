@@ -483,9 +483,11 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   fs = [...new Map(fs.flatMap(captureOf).map((f) => [f.id, f])).values()];
   // Picked from the notable list (one image, or one capture's scenes): land
   // on its group, if it stands for one.
+  // Only the group's images the filters pass, and only if there are several.
   const noted = listIsNewest ? fs.find((f) => notableNotes.get(`${f.collection}/${f.id}`)?.groupBbox) : undefined;
   const oneCapture = new Set(fs.map((f) => captureOf(f)[0]?.id ?? f.id)).size === 1;
-  groupView = noted && oneCapture ? { id: noted.id, bbox: notableNotes.get(`${noted.collection}/${noted.id}`)!.groupBbox! } : null;
+  const shown = noted && oneCapture ? groupShown(noted, notableNotes.get(`${noted.collection}/${noted.id}`)!) : null;
+  groupView = noted && shown && shown.count > 1 && shown.bbox ? { id: noted.id, bbox: shown.bbox } : null;
   stopFinding();
   stopGlobe();
   const ids = fs.map((f) => f.id);
@@ -681,12 +683,29 @@ function areaOf(f: Footprint): { m2: number; measured: boolean } | undefined {
   return outline !== undefined ? { m2: outline, measured: true } : items.areaOf(f);
 }
 
-/** On the notable list: the disaster an image falls in, and its group's size. */
+/** A notable group's images that the filters pass (with their boxes), or
+ * just its size if the feed sent no members. */
+function groupShown(f: Footprint, n: NonNullable<Footprint['notable']>): { count: number; bbox: Bbox | null } {
+  if (!n.members) return { count: n.group, bbox: n.groupBbox ?? null };
+  let count = 0;
+  let bbox: Bbox | null = null;
+  for (const m of n.members) {
+    if (!matchesFilters({ collection: f.collection, platform: m.platform, acquisition_end: m.date, gsd: m.gsd }, state.filters)) continue;
+    count++;
+    const b = m.bbox;
+    if (b) bbox = bbox ? [Math.min(bbox[0], b[0]), Math.min(bbox[1], b[1]), Math.max(bbox[2], b[2]), Math.max(bbox[3], b[3])] : [...b];
+  }
+  return { count, bbox };
+}
+
+/** On the notable list: the disaster an image falls in, and how many of its
+ * group's images the filters pass. */
 function notableChipsHtml(f: Footprint): string {
   const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
   if (!n) return '';
-  const more = n.group > 1
-    ? `<span class="chip scenes" title="${n.group} images ${n.satellite ? 'of this event' : 'from this uploader that week'}; this is the one picked">${n.group} images</span>` : '';
+  const { count } = groupShown(f, n);
+  const more = count > 1
+    ? `<span class="chip scenes" title="${count} images ${n.satellite ? 'of this event' : 'from this uploader that week'}${count < n.group ? ` (${n.group} without the filters)` : ''}; this is the one picked">${count} images</span>` : '';
   const event = n.event ? `<span class="chip event" title="Within a GDACS disaster alert: ${esc(n.event)}">${esc(n.event)}</span>` : '';
   return event + more;
 }
@@ -735,8 +754,13 @@ function captureChipsHtml(e: Entry): string {
 
 /** Redraw one image's chips in place, and its capture's. */
 function updateChips(f: Footprint): void {
-  const chips = cardCache.get(f.id)?.querySelector('.chips');
-  if (chips) chips.innerHTML = chipsHtml(f);
+  const el = cardCache.get(f.id);
+  const chips = el?.querySelector('.chips');
+  if (el && chips) {
+    const html = chipsHtml(f);
+    chips.innerHTML = html;
+    cardChips.set(el, html);
+  }
   const e = entryOf.get(f.id);
   const captureChips = e && isCapture(e) ? cardCache.get(e.id)?.querySelector('.chips') : undefined;
   if (captureChips) captureChips.innerHTML = captureChipsHtml(e!);
@@ -909,13 +933,25 @@ items.onBbox((f) => {
   updateChips(f); // the bounding-box area, until the mask is in
 });
 
+/** The chips each cached card was drawn with: redrawn when they would differ
+ * (the filters change a notable group's count; off the notable list it has none). */
+const cardChips = new WeakMap<HTMLLIElement, string>();
 function cardElement(f: Footprint): HTMLLIElement {
   let el = cardCache.get(f.id);
+  if (el) {
+    const chips = chipsHtml(f);
+    if (cardChips.get(el) !== chips) {
+      const box = el.querySelector('.chips');
+      if (box) box.innerHTML = chips;
+      cardChips.set(el, chips);
+    }
+  }
   if (!el) {
     const tpl = document.createElement('template');
     tpl.innerHTML = card(f).trim();
     el = tpl.content.firstElementChild as HTMLLIElement;
     cardCache.set(f.id, el);
+    cardChips.set(el, chipsHtml(f));
     updateCountry(f);
     observeCleanImages(el);
     if (!buildingCounts.has(`${f.collection}/${f.id}`)) {
