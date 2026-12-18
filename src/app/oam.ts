@@ -153,8 +153,19 @@ export async function fetchNewest(): Promise<{ kind: NewestKind; list: Newest[] 
   const d = await get(NOTABLE_URL).catch(() => ((kind = 'newest'), newest()));
   const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
     .map((f: any) => ({ footprint: fromStacItem(f), bbox: f.bbox }));
+  for (const f of d.features ?? []) {
+    const t = f.properties?.notable?.title;
+    if (f.id && typeof t === 'string' && t.trim()) feedTitles.set(`${f.collection ?? 'openaerialmap'}/${f.id}`, t.trim());
+  }
   return { kind, list };
 }
+
+// Titles the notable feed gives its hand-picked scenes (tiles-worker
+// src/curated.ts), in place of uploads' own, such as "KBY" or "Maxar
+// 10300100BBC8B100". Kept by image, not on the footprint, so the card, the
+// details and search all show it whichever copy of the image they hold. The
+// upload's own title stays the footprint's, for search and the tooltip.
+const feedTitles = new Map<string, string>();
 
 // Contrast stretch for files that aren't 8-bit (some DigitalGlobe uploads
 // are 16-bit, values up to 4095): TiTiler renders them almost black without
@@ -261,6 +272,8 @@ export function nativeZoom(gsd: number | null, lat: number): number {
  */
 const VANTOR_TITLE = /^\s*(.*?)\s*-\s*(?:\[(PRE|POST)\]\s*)?Vantor\s+(\S+)\s+Image\s+\S+\s*$/i;
 export function displayTitle(f: Footprint): string {
+  const given = feedTitles.get(`${f.collection}/${f.id}`);
+  if (given) return given;
   const maxar = f.collection === 'openaerialmap' && /^maxar\b/i.test(f.provider.trim())
     ? maxarTitle(f.title.trim(), f.sensor) : undefined;
   const title = maxar ?? withoutDates(sourceTitle(f));
