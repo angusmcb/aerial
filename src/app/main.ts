@@ -18,6 +18,7 @@ import {
   dedupe,
   fetchStac,
   fetchNewest,
+  type NewestKind,
   displaySub,
   displayTitle,
   fmtArea,
@@ -219,7 +220,7 @@ const captureOf = (f: Footprint): Footprint[] => {
 /** Exactly these images, and nothing else, are selected. */
 const selectionIs = (fs: Footprint[]) => state.selection.size === fs.length && fs.every((f) => state.selection.has(f.id));
 
-/** The list is always newest first. */
+/** The list is newest first (the notable list on the globe: best first). */
 /** Selected images stay in the list while on screen and passing the
  * filters, even where the footprint tiles leave them out (low zooms drop
  * small footprints). */
@@ -278,21 +279,31 @@ let footprintsSeen = false;
  * so the list says "Loading" rather than keep "No imagery" until moveend. */
 let wideningFromEmpty = false;
 
-// ---------- newest worldwide ----------
-// On the spinning globe the list is the newest imagery anywhere, not what
+// ---------- notable worldwide ----------
+// On the spinning globe the list is the notable imagery anywhere (the last
+// few months scored by the edge worker, humanitarian and disaster imagery
+// first, one image per upload burst or satellite event; the newest if the
+// worker can't make it), not what
 // faces the camera: there at once (one small request to the edge worker,
 // before any footprint tiles), steady while the globe turns, and complete
 // (the low-zoom footprint tiles drop small images: 45 of the newest 100).
 // A touch of the map, or a pick, goes back to the images in view.
 let newest: Footprint[] | null = null;
 let newestLoading: Promise<void> | null = null;
-/** The list is the newest worldwide (not the images in view). */
+/** Which list `newest` holds: the notable one, or the newest as a fallback. */
+let newestKind: NewestKind = 'notable';
+/** The notable list's notes, by collection/id: the chips are redrawn later
+ * (building counts) from other copies of the same footprint. */
+let notableNotes = new Map<string, NonNullable<Footprint['notable']>>();
+/** The list is the notable worldwide (not the images in view). */
 let listIsNewest = false;
 function loadNewest(): void {
   newestLoading ??= fetchNewest().then(
-    (list) => {
+    ({ kind, list }) => {
       for (const { footprint, bbox } of list) items.rememberBbox(footprint, bbox);
       newest = list.map((n) => n.footprint);
+      newestKind = kind;
+      notableNotes = new Map(newest.flatMap((f) => (f.notable ? [[`${f.collection}/${f.id}`, f.notable] as const] : [])));
       if (spinning) refreshFromMap();
     },
     (err) => {
@@ -305,7 +316,9 @@ function loadNewest(): void {
 if (!params.has('lat') && !params.has('item')) loadNewest();
 
 function showNewest(list: Footprint[]): void {
-  setVisible(sortFootprints(dedupe(list.filter(passesFilters)).kept));
+  // The notable list comes best first: keep its order.
+  const kept = dedupe(list.filter(passesFilters)).kept;
+  setVisible(newestKind === 'notable' ? kept : sortFootprints(kept));
   state.hidden = 0;
   renderSidebar();
   items.prefetch(state.visible);
@@ -649,12 +662,22 @@ function areaOf(f: Footprint): { m2: number; measured: boolean } | undefined {
   return outline !== undefined ? { m2: outline, measured: true } : items.areaOf(f);
 }
 
+/** On the notable list: the disaster an image falls in, and its group's size. */
+function notableChipsHtml(f: Footprint): string {
+  const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
+  if (!n) return '';
+  const more = n.group > 1
+    ? `<span class="chip scenes" title="${n.group} images ${n.satellite ? 'of this event' : 'from this uploader that week'}; this is the one picked">${n.group} images</span>` : '';
+  const event = n.event ? `<span class="chip event" title="Within a GDACS disaster alert: ${esc(n.event)}">${esc(n.event)}</span>` : '';
+  return event + more;
+}
+
 function chipsHtml(f: Footprint): string {
   const a = areaOf(f);
   const p = items.problemOf(f);
   const country = countries.get(f.id);
   const buildings = buildingCounts.get(`${f.collection}/${f.id}`);
-  return [
+  return notableChipsHtml(f) + [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
     a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${fmtArea(a.m2)}</span>` : '',
     `<span class="chip">${platformLabel(f.platform)}</span>`,
@@ -1022,7 +1045,7 @@ function renderSidebar(): void {
   $<HTMLButtonElement>('#next-image').disabled = browsing || count < 2 || !nav.next;
   const hidden = state.hidden && count < 2 ? ` · ${state.hidden.toLocaleString()} filtered out` : '';
   const label = !count ? (state.hidden || listIsNewest ? 'No matching imagery' : 'No imagery in view')
-    : listIsNewest && !activeEntry() ? 'Newest imagery' : nav.label;
+    : listIsNewest && !activeEntry() ? '' : nav.label;
   countLabel.textContent = label + hidden;
   const content = $('#content');
   const html = renderList();

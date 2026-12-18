@@ -33,6 +33,9 @@ export interface Footprint {
   fileSize: number | null;
   /** The same scene under another catalogue entry (see dedupe). */
   alsoIn?: Footprint[];
+  /** From the notable feed: the GDACS disaster it falls in, and how many
+   * images its group (one uploader's week, or one satellite event) holds. */
+  notable?: { event?: string; group: number; satellite: boolean };
 }
 
 const https = (u: unknown): string | null => (typeof u === 'string' && u ? u.replace(/^http:\/\//, 'https://') : null);
@@ -102,6 +105,13 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
     assetName: 'visual',
     renderParams: null,
     fileSize: f.assets?.visual?.['file:size'] ?? null,
+    ...(p.notable && {
+      notable: {
+        event: typeof p.notable.event?.name === 'string' ? p.notable.event.name : undefined,
+        group: Number(p.notable.group?.size) || 1,
+        satellite: String(p.notable.group?.key ?? '').startsWith(f.collection) && f.collection !== 'openaerialmap',
+      },
+    }),
   };
 }
 
@@ -110,18 +120,27 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
 // ms instead of 0.5-1.2 s), or from STAC itself if the worker can't answer.
 const NEWEST_QUERY = 'search?limit=100&sortby=-datetime&fields=id,collection,bbox,properties,assets.visual.href,assets.visual.file:size,assets.thumbnail.href';
 const NEWEST_URL = 'https://edge.angusmcb.com/feeds/oam-newest.json';
+// The notable list: the last ~3 months scored by the worker (tiles-worker
+// src/notable.ts), humanitarian imagery and disasters weighted up, one image
+// per upload burst or satellite event, best first. Only the worker makes it.
+const NOTABLE_URL = 'https://edge.angusmcb.com/feeds/oam-notable.json';
 
+export type NewestKind = 'notable' | 'newest';
 export interface Newest { footprint: Footprint; bbox: [number, number, number, number] }
 
-export async function fetchNewest(): Promise<Newest[]> {
+/** The notable list; the newest if the notable can't be had. */
+export async function fetchNewest(): Promise<{ kind: NewestKind; list: Newest[] }> {
+  let kind: NewestKind = 'notable';
   const get = async (url: string) => {
     const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
     if (!res.ok) throw new Error(`newest: HTTP ${res.status}`);
     return res.json();
   };
-  const d = await get(NEWEST_URL).catch(() => get(`${STAC_URL}/${NEWEST_QUERY}`));
-  return (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
+  const newest = () => get(NEWEST_URL).catch(() => get(`${STAC_URL}/${NEWEST_QUERY}`));
+  const d = await get(NOTABLE_URL).catch(() => ((kind = 'newest'), newest()));
+  const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
     .map((f: any) => ({ footprint: fromStacItem(f), bbox: f.bbox }));
+  return { kind, list };
 }
 
 // Contrast stretch for files that aren't 8-bit (some DigitalGlobe uploads
