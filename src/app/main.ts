@@ -17,6 +17,7 @@ import {
   DATES,
   dedupe,
   fetchStac,
+  fetchFootprints,
   fetchNewest,
   type NewestKind,
   displaySub,
@@ -489,6 +490,7 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   const oneCapture = new Set(fs.map((f) => captureOf(f)[0]?.id ?? f.id)).size === 1;
   const shown = noted && oneCapture ? groupShown(noted, notableNotes.get(`${noted.collection}/${noted.id}`)!) : null;
   groupView = noted && shown && shown.count > 1 && shown.bbox ? { id: noted.id, bbox: shown.bbox } : null;
+  if (groupView && noted && shown) void selectGroup(noted, shown.members, fs.map((f) => f.id));
   stopFinding();
   stopGlobe();
   const ids = fs.map((f) => f.id);
@@ -525,6 +527,26 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   await Promise.all(fresh.map((s) => load(s, { zoom: !!opts.zoom && one })));
   // Already selected, or several at once: go there now.
   if (opts.zoom && (!one || !fresh.length) && state.selection.size) zoomToSelected();
+}
+
+/** The rest of a notable group the filters pass, added to the selection
+ * once STAC has them (one search), the card's own image staying the active
+ * one; unless the selection has changed meanwhile. */
+async function selectGroup(f: Footprint, members: GroupMember[], selecting: string[]): Promise<void> {
+  const others = members.filter((m) => !selecting.includes(m.id)).map((m) => m.id);
+  if (!others.length) return;
+  const picked = selecting.join('\n');
+  let found: Awaited<ReturnType<typeof fetchFootprints>>;
+  try {
+    found = await fetchFootprints(f.collection, others);
+  } catch (e) {
+    console.warn('Could not select the group', e);
+    return;
+  }
+  if ([...state.selection.keys()].join('\n') !== picked || !found.length) return;
+  for (const { footprint, bbox } of found) items.rememberBbox(footprint, bbox);
+  // Still on its way: the flight takes in the new images (the group's box).
+  await setSelection([...found.map((x) => x.footprint), ...selectedImages()], { zoom: flyingToSelected, history: 'replace' });
 }
 
 /** One image's preview, placeholder and buildings onto the map. */

@@ -95,6 +95,17 @@ export async function fetchStac(collection: string, id: string, signal?: AbortSi
   };
 }
 
+/** Several images of one collection, from one STAC search (a notable
+ * group's, to select them together), in no particular order. */
+export async function fetchFootprints(collection: string, ids: string[], signal?: AbortSignal): Promise<{ footprint: Footprint; bbox: [number, number, number, number] }[]> {
+  if (!ids.length) return [];
+  const res = await fetch(`${STAC_URL}/search?collections=${encodeURIComponent(collection)}&ids=${ids.map(encodeURIComponent).join(',')}&limit=${ids.length}`, { signal });
+  if (!res.ok) throw new Error(`STAC ${collection}: HTTP ${res.status}`);
+  return ((await res.json()).features ?? [])
+    .filter((f: any) => f?.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
+    .map((f: any) => ({ footprint: fromStacItem(f, collection), bbox: [f.bbox[0], f.bbox[1], f.bbox[2], f.bbox[3]] }));
+}
+
 /** A STAC item as a footprint, with the fields the footprint tiles carry. */
 export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
   const p = f.properties ?? {};
