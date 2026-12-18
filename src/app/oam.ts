@@ -14,8 +14,17 @@ export const FOOTPRINT_LAYER = 'globalcoverage';
 /** Full-resolution TiTiler tiles start here; below it the 512 px placeholder stands in. */
 export const PREVIEW_MIN_ZOOM = 10;
 
-/** One image of a notable group: enough for the filters and the camera. */
-export interface GroupMember { id: string; gsd: number | null; date: string; platform: string; bbox: [number, number, number, number] | null }
+/** One image of a notable group: enough for the filters, the camera and
+ * the group's total area and buildings. */
+export interface GroupMember {
+  id: string;
+  gsd: number | null;
+  date: string;
+  platform: string;
+  bbox: [number, number, number, number] | null;
+  /** m², of its own outline; null if only its bounding box is known. */
+  area: number | null;
+}
 
 export interface Footprint {
   id: string;
@@ -115,12 +124,13 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
         groupBbox: Array.isArray(p.notable.group?.bbox) && p.notable.group.bbox.length === 4 && p.notable.group.bbox.every(Number.isFinite)
           ? p.notable.group.bbox : undefined,
         members: Array.isArray(p.notable.group?.members)
-          ? p.notable.group.members.filter((m: any) => Array.isArray(m) && m.length === 5).map((m: any): GroupMember => ({
+          ? p.notable.group.members.filter((m: any) => Array.isArray(m) && m.length >= 5).map((m: any): GroupMember => ({
             id: String(m[0]),
             gsd: typeof m[1] === 'number' ? m[1] : null,
             date: String(m[2] ?? ''),
             platform: String(m[3] ?? ''),
             bbox: Array.isArray(m[4]) && m[4].length === 4 && m[4].every(Number.isFinite) ? [m[4][0], m[4][1], m[4][2], m[4][3]] : null,
+            area: typeof m[5] === 'number' && m[5] > 0 ? m[5] : null,
           }))
           : undefined,
       },

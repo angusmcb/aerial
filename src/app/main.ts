@@ -27,6 +27,7 @@ import {
   platformLabel,
   type Filters,
   type Footprint,
+  type GroupMember,
   matchesFilters,
 } from './oam';
 import * as items from './items';
@@ -685,17 +686,61 @@ function areaOf(f: Footprint): { m2: number; measured: boolean } | undefined {
 
 /** A notable group's images that the filters pass (with their boxes), or
  * just its size if the feed sent no members. */
-function groupShown(f: Footprint, n: NonNullable<Footprint['notable']>): { count: number; bbox: Bbox | null } {
-  if (!n.members) return { count: n.group, bbox: n.groupBbox ?? null };
-  let count = 0;
+function groupShown(f: Footprint, n: NonNullable<Footprint['notable']>): { count: number; bbox: Bbox | null; members: GroupMember[] } {
+  if (!n.members) return { count: n.group, bbox: n.groupBbox ?? null, members: [] };
   let bbox: Bbox | null = null;
+  const members: GroupMember[] = [];
   for (const m of n.members) {
     if (!matchesFilters({ collection: f.collection, platform: m.platform, acquisition_end: m.date, gsd: m.gsd }, state.filters)) continue;
-    count++;
+    members.push(m);
     const b = m.bbox;
     if (b) bbox = bbox ? [Math.min(bbox[0], b[0]), Math.min(bbox[1], b[1]), Math.max(bbox[2], b[2]), Math.max(bbox[3], b[3])] : [...b];
   }
-  return { count, bbox };
+  return { count: members.length, bbox, members };
+}
+
+/** The notable group an image's card stands for, on the notable list, when
+ * the filters pass more than one of its images. */
+function shownGroup(f: Footprint): { n: NonNullable<Footprint['notable']>; members: GroupMember[] } | undefined {
+  const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
+  if (!n?.members) return undefined;
+  const { members } = groupShown(f, n);
+  return members.length > 1 ? { n, members } : undefined;
+}
+
+/** Detected buildings of notable groups' images, 0 for none, by
+ * collection/id: for the group cards' totals. */
+const memberBuildings = new Map<string, number>();
+
+/** A group card's totals: its shown images' areas and buildings, added up.
+ * Overlapping images (an event's before and after scenes) count twice: a
+ * rough size, not the ground covered. Images without a measured area count
+ * their bounding box's. Buildings once known for all of them. */
+function groupTotals(f: Footprint, members: GroupMember[]): { area: number; measured: boolean; buildings?: number } {
+  let area = 0;
+  let measured = true;
+  let buildings: number | undefined = 0;
+  for (const m of members) {
+    if (m.area == null) measured = false;
+    area += m.area ?? (m.bbox ? bboxArea(m.bbox) : 0);
+    const b = memberBuildings.get(`${f.collection}/${m.id}`);
+    buildings = b === undefined || buildings === undefined ? undefined : buildings + b;
+  }
+  return { area, measured, buildings };
+}
+
+function bboxArea([w, s, e, n]: Bbox): number {
+  return (e - w) * 111_320 * Math.cos((((s + n) / 2) * Math.PI) / 180) * (n - s) * 110_574;
+}
+
+/** Fetch the building counts of a group card's images, then redraw it. */
+function loadGroupBuildings(f: Footprint): void {
+  const n = notableNotes.get(`${f.collection}/${f.id}`);
+  const todo = (n?.members ?? []).filter((m) => !memberBuildings.has(`${f.collection}/${m.id}`));
+  if (!todo.length) return;
+  void Promise.all(todo.map((m) =>
+    buildingsFor({ ...f, id: m.id }).then((b) => memberBuildings.set(`${f.collection}/${m.id}`, b?.count ?? 0)),
+  )).then(() => updateChips(f));
 }
 
 /** On the notable list: how many of an image's group the filters pass. */
@@ -712,14 +757,19 @@ function chipsHtml(f: Footprint): string {
   const a = areaOf(f);
   const p = items.problemOf(f);
   const country = countries.get(f.id);
-  const buildings = buildingCounts.get(`${f.collection}/${f.id}`);
+  const group = shownGroup(f);
+  const totals = group && groupTotals(f, group.members);
+  const buildings = totals ? totals.buildings : buildingCounts.get(`${f.collection}/${f.id}`);
+  const areaChip = totals
+    ? `<span class="chip" title="The ${group!.members.length} images' areas added up${totals.measured ? '' : ', some from their bounding boxes'}; where they overlap it counts twice">${fmtArea(totals.area)}</span>`
+    : a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${fmtArea(a.m2)}</span>` : '';
   return notableChipsHtml(f) + [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
-    a ? `<span class="chip" title="${a.measured ? 'Area covered by the image' : 'Area of the bounding box: the image covers no more than this'}">${fmtArea(a.m2)}</span>` : '',
+    areaChip,
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     p ? `<span class="chip problem">${PROBLEM_CHIP[p]}</span>` : '',
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the image centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
-    buildings ? `<span class="chip buildings" title="${buildings.toLocaleString()} detected buildings">${buildingCountLabel(buildings)}</span>` : '',
+    buildings ? `<span class="chip buildings" title="${buildings.toLocaleString()} detected buildings${totals ? ` in the ${group!.members.length} images, added up; where they overlap they count twice` : ''}">${buildingCountLabel(buildings)}</span>` : '',
   ].join('');
 }
 
@@ -898,7 +948,10 @@ const buildingsObserver = new IntersectionObserver((entries, observer) => {
   for (const { target, isIntersecting } of entries) {
     if (!isIntersecting) continue;
     observer.unobserve(target);
-    for (const f of cardsToCheckForBuildings.get(target) ?? []) void buildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
+    for (const f of cardsToCheckForBuildings.get(target) ?? []) {
+      void buildingsFor(f).then((buildings) => showBuildingCount(f, buildings));
+      if (notableNotes.get(`${f.collection}/${f.id}`)?.members) loadGroupBuildings(f);
+    }
   }
 }, { root: document.getElementById('content'), rootMargin: '200px 0px' });
 
@@ -952,7 +1005,7 @@ function cardElement(f: Footprint): HTMLLIElement {
     cardChips.set(el, chipsHtml(f));
     updateCountry(f);
     observeCleanImages(el);
-    if (!buildingCounts.has(`${f.collection}/${f.id}`)) {
+    if (!buildingCounts.has(`${f.collection}/${f.id}`) || notableNotes.get(`${f.collection}/${f.id}`)?.members) {
       cardsToCheckForBuildings.set(el, [f]);
       buildingsObserver.observe(el);
     }
