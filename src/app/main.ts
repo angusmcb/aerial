@@ -865,13 +865,27 @@ function renderFilters(): void {
     .forEach((s) => s.classList.toggle('active', s.value !== DEFAULT_FILTERS[s.dataset.filter as keyof typeof DEFAULT_FILTERS]));
 }
 
+/** A card's title: on the worldwide list without "(pre-event)" or
+ * "(post-event)", which matter where an event's scenes are side by side. */
+function cardTitle(f: Footprint): string {
+  const t = displayTitle(f);
+  return listIsNewest ? t.replace(/\s*\((?:pre|post)[- ]event\)\s*$/i, '') : t;
+}
+
+/** Redraw a cached card's title if the list it's in calls for another. */
+function retitle(el: HTMLLIElement, f: Footprint): void {
+  const box = el.querySelector('.title');
+  const t = cardTitle(f);
+  if (box && box.textContent !== t) box.textContent = t;
+}
+
 function captureCard(e: Entry): string {
   const f = e.members[0];
   const thumb = `<img data-clean-src="${esc(items.cardThumbUrl(f))}" alt="" decoding="async" />`;
   return `<li class="card capture" data-id="${esc(e.id)}" tabindex="0">
     ${thumb}
     <div class="meta">
-      <div class="title" title="${esc(f.title)}">${esc(displayTitle(f))}</div>
+      <div class="title" title="${esc(f.title)}">${esc(cardTitle(f))}</div>
       <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
       <div class="chips">${captureChipsHtml(e)}</div>
     </div></li>`;
@@ -882,7 +896,7 @@ function card(f: Footprint): string {
   return `<li class="card" data-id="${esc(f.id)}" tabindex="0">
     ${thumb}
     <div class="meta">
-      <div class="title" title="${esc(f.title)}">${esc(displayTitle(f))}</div>
+      <div class="title" title="${esc(f.title)}">${esc(cardTitle(f))}</div>
       <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
       <div class="chips">${chipsHtml(f)}</div>
     </div></li>`;
@@ -1012,6 +1026,7 @@ const cardChips = new WeakMap<HTMLLIElement, string>();
 function cardElement(f: Footprint): HTMLLIElement {
   let el = cardCache.get(f.id);
   if (el) {
+    retitle(el, f);
     const chips = chipsHtml(f);
     if (cardChips.get(el) !== chips) {
       const box = el.querySelector('.chips');
@@ -1040,6 +1055,7 @@ function cardElement(f: Footprint): HTMLLIElement {
 function captureElement(e: Entry): HTMLLIElement {
   const scenes = e.members.map((f) => f.id).join(',');
   let el = cardCache.get(e.id);
+  if (el && el.dataset.scenes === scenes) retitle(el, e.members[0]);
   if (el?.dataset.scenes !== scenes) {
     if (el) buildingsObserver.unobserve(el);
     const tpl = document.createElement('template');
