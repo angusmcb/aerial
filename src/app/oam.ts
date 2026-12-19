@@ -165,13 +165,18 @@ export interface Newest { footprint: Footprint; bbox: [number, number, number, n
 /** The notable list; the newest if the notable can't be had. */
 export async function fetchNewest(): Promise<{ kind: NewestKind; list: Newest[] }> {
   let kind: NewestKind = 'notable';
-  const get = async (url: string) => {
-    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+  const get = async (url: string, timeout = 6000) => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
     if (!res.ok) throw new Error(`newest: HTTP ${res.status}`);
     return res.json();
   };
   const newest = () => get(NEWEST_URL).catch(() => get(`${STAC_URL}/${NEWEST_QUERY}`));
-  const d = await get(NOTABLE_URL).catch(() => ((kind = 'newest'), newest()));
+  // The notable feed can take several seconds when the worker's copy in
+  // that location has to be made or read under load (a year of imagery);
+  // the images in view stand in meanwhile. Giving up after 6 s swapped them
+  // for the newest list, which then stayed: only an error or a long wait
+  // falls back to it now.
+  const d = await get(NOTABLE_URL, 30_000).catch(() => ((kind = 'newest'), newest()));
   const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
     .map((f: any) => ({ footprint: fromStacItem(f), bbox: f.bbox }));
   for (const f of d.features ?? []) {
