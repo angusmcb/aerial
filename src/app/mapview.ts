@@ -293,16 +293,11 @@ export function createMapView(container: string, start: { center: [number, numbe
   // Set as soon as the style arrives, before the first frame is drawn.
   // Point labels turn with the globe, like writing on it; once the map is
   // flat (zoom 6) they stand upright again, as usual for a rotated map.
-  // (A layout property, so it can't follow zoom in the style itself.)
-  const pointLabels: string[] = [];
-  let labelsOnGlobe: boolean | null = null;
-  const alignLabels = () => {
-    const onGlobe = map.getZoom() < 6;
-    if (onGlobe === labelsOnGlobe) return;
-    labelsOnGlobe = onGlobe;
-    for (const id of pointLabels) map.setLayoutProperty(id, 'text-rotation-alignment', onGlobe ? 'map' : 'viewport');
-  };
-  map.on('zoom', alignLabels);
+  // A zoom step in the style, not a setLayoutProperty on crossing zoom 6:
+  // any layout change reloads the basemap and empties its tile cache, so
+  // zooming in past 6 and back out left the globe blank until its tiles
+  // were fetched again.
+  const LABEL_ROTATION: ExpressionSpecification = ['step', ['zoom'], 'map', 6, 'viewport'];
   map.once('style.load', () => {
     map.setProjection({ type: 'globe' });
     shadeGlobe(map);
@@ -335,7 +330,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       map.setLayoutProperty(l.id, 'text-pitch-alignment', 'map');
       map.setLayoutProperty(l.id, 'icon-pitch-alignment', 'map');
       if (l.layout?.['symbol-placement'] && l.layout['symbol-placement'] !== 'point') continue;
-      pointLabels.push(l.id);
+      map.setLayoutProperty(l.id, 'text-rotation-alignment', LABEL_ROTATION);
       const globe = globeTextSize(l.layout?.['text-size'], l.minzoom ?? 0);
       if (globe) {
         map.setLayoutProperty(l.id, 'text-size', globe.size);
@@ -346,7 +341,6 @@ export function createMapView(container: string, start: { center: [number, numbe
         map.setLayoutProperty(l.id, 'text-font', REGULAR_FONT);
       }
     }
-    alignLabels();
   });
   let hoverIds: string[] = [];
   /** The selected images on the map, bottom to top. */
