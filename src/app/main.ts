@@ -350,8 +350,9 @@ function showNewest(list: Footprint[]): void {
   items.prefetch(state.visible);
 }
 
-/** The notable list is on its way: an empty list, saying "Loading". */
-function waitForNewest(): void {
+/** Opening a link, or the notable list on its way: an empty list, saying
+ * "Loading" (see listLoading). */
+function showLoading(): void {
   setVisible([]);
   state.hidden = 0;
   renderSidebar();
@@ -359,13 +360,15 @@ function waitForNewest(): void {
 
 function refreshFromMap(): void {
   if (holdListDuringMove) return;
+  // The map is out of sight on the globe, on its way to the linked images.
+  if (openingLink) return showLoading();
   state.zoom = map.getZoom();
   // On the way to the selected image: hold the list until the map lands.
   if (flyingToSelected) return renderSidebar();
   // On the globe the notable list, or "Loading" while it is on its way
   // (not the globe's footprints for a moment before it).
   listIsNewest = spinning && !!(newest || newestLoading) && !state.selection.size;
-  if (listIsNewest) return newest ? showNewest(newest) : waitForNewest();
+  if (listIsNewest) return newest ? showNewest(newest) : showLoading();
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
   const unique = uniqueFootprints(view.visibleFootprints());
@@ -475,7 +478,8 @@ function zoomToSelected(bbox = landingBbox()): void {
   // Before fitTo: stopping the flight it replaces ends that one at once.
   const id = ++flight;
   // Opening a link: straight there, no flight from the globe.
-  fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true }, openingLink ? 0 : undefined);
+  const jump = openingLink;
+  fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true }, jump ? 0 : undefined);
   openOnLink();
   const landed = () => {
     if (id !== flight) return;
@@ -504,6 +508,10 @@ function zoomToSelected(bbox = landingBbox()): void {
     map.on('sourcedata', loaded);
   };
   if (map.isMoving()) map.once('moveend', landed);
+  // After a jump the new view's tiles aren't asked for until the next
+  // frame: until then the globe's (which leave out small images) look
+  // loaded, and would make a list that changes as soon as they come.
+  else if (jump) map.once('render', landed);
   else landed();
 }
 map.on('movestart', (e) => {
@@ -970,7 +978,7 @@ function card(f: Footprint): string {
  * fast zoom out to tiles not fetched yet), or the list is held for the map
  * on its way to the selection, "no imagery" would be wrong; the list is
  * refreshed once they're in, or it has landed. */
-const listLoading = () => !finding && !state.visible.length && (flyingToSelected || (listIsNewest && !newest) || !footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
+const listLoading = () => !finding && !state.visible.length && (openingLink || flyingToSelected || (listIsNewest && !newest) || !footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
 // Calculate the destination first so the camera can make one eased move.
 let finding = false;
@@ -1723,7 +1731,7 @@ function returnToGlobe() {
   loadNewest();
   listIsNewest = true;
   if (newest) showNewest(newest);
-  else waitForNewest(); // shown when it comes (see loadNewest)
+  else showLoading(); // shown when it comes (see loadNewest)
   holdListDuringMove = true;
   globeButton.hidden = true;
   map.once('moveend', () => {
