@@ -216,10 +216,11 @@ dialog.details::backdrop { background: rgb(15 22 32 / 45%); }
     transition: height 320ms cubic-bezier(.22, .7, .22, 1);
   }
   .layout.sheet-dragging :is(#map, aside) { transition: none; }
-  .sheet-handle { display: block; flex: none; position: relative; width: 100%; height: 22px; padding: 0; border: 0; border-radius: 12px 12px 0 0; background: none; cursor: grab; touch-action: none; }
-  .sheet-handle::before { content: ""; position: absolute; left: 50%; top: 8px; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: #d0d0d4; }
+  .sheet-handle { display: block; flex: none; position: relative; width: 100%; height: 28px; padding: 0; border: 0; border-radius: 12px 12px 0 0; background: none; cursor: grab; touch-action: none; }
+  .sheet-handle::before { content: ""; position: absolute; left: 50%; top: 10px; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: #d0d0d4; }
   .sheet-handle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
   #content { overscroll-behavior: contain; }
+  .layout[data-sheet=peek] #content { touch-action: none; } /* a swipe there moves the sheet (sheet.ts) */
   /* No filters on phones (main.ts keeps the defaults), and no list header:
      its globe button floats over the map's top-left corner instead. */
   #filters, #count, .image-nav button:not(.globe-control) { display: none; }

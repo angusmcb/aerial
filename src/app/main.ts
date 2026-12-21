@@ -505,7 +505,7 @@ function zoomToSelected(bbox = landingBbox()): void {
       if (id !== flight || !flyingToSelected) return;
       flyingToSelected = false;
       refreshFromMap();
-      revealSelected(); // the list is new here: its card in sight
+      revealSelected('top'); // the list is new here: its card in sight
     };
     if (map.isSourceLoaded('footprints')) return show();
     const loaded = (e: MapSourceDataEvent) => {
@@ -528,7 +528,21 @@ function zoomToSelected(bbox = landingBbox()): void {
   else if (jump) map.once('render', landed);
   else landed();
 }
+// MapLibre's resize() fires movestart too (the phone's sheet, its browser
+// bar, even a fraction of a pixel): that is no move away from the selected
+// image. Its own resize observer calls map.resize, so this covers it.
+let resizing = false;
+const resizeMap = map.resize.bind(map);
+map.resize = (...args: Parameters<typeof map.resize>) => {
+  resizing = true;
+  try {
+    return resizeMap(...args);
+  } finally {
+    resizing = false;
+  }
+};
 map.on('movestart', (e) => {
+  if (resizing) return;
   // Any other move (by hand, back to the globe…) ends the hold.
   if (!('toSelected' in e)) flyingToSelected = false;
 });
@@ -541,9 +555,19 @@ function focusSelected(): void {
 }
 
 /** Scroll the active image's card into view, if it's in the list. */
-function revealSelected(): void {
+/** The active card into the list's view: just far enough when stepping
+ * through the list, or at its top for an image opened from elsewhere (a
+ * link, search), where a card left at the bottom edge was easily lost when
+ * the list got shorter (the phone's sheet). Only the list scrolls. */
+function revealSelected(at: 'nearest' | 'top' = 'nearest'): void {
   const a = active();
-  if (a) cardFor(a.f.id)?.scrollIntoView({ block: 'nearest' });
+  const el = a && cardFor(a.f.id);
+  const content = $('#content');
+  if (!el || !content.contains(el)) return;
+  const top = el.getBoundingClientRect().top - content.getBoundingClientRect().top;
+  if (at === 'top') content.scrollTop += top;
+  else if (top < 0) content.scrollTop += top;
+  else if (top + el.offsetHeight > content.clientHeight) content.scrollTop += top + el.offsetHeight - content.clientHeight;
 }
 
 /** Select just this image, or none. */
@@ -1587,7 +1611,7 @@ const resetSearch = createSearch($('#search'), {
   filters: () => state.filters,
   openImage: (props) => {
     void select(fromTileProps(props), { zoom: true });
-    revealSelected();
+    revealSelected('top');
   },
   goTo: ({ bbox, center, zoom, span }) => {
     stopFinding();
@@ -1748,7 +1772,7 @@ view.ready.then(async () => {
     setTimeout(() => {
       const fs = captureOf(f);
       if (selectionIs(fs) && fs.every((g) => state.selection.get(g.id)?.bbox)) zoomToSelected();
-      else void setSelection(fs, { zoom: true }).then(revealSelected);
+      else void setSelection(fs, { zoom: true }).then(() => revealSelected());
     });
   });
 

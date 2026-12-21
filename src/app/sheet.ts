@@ -1,6 +1,7 @@
 /**
  * On phones the sidebar is a bottom sheet over the map, dragged by its
- * handle or by the list itself between three heights:
+ * handle between three heights (and by a swipe up on the list at peek,
+ * where it has nothing to scroll; otherwise the list just scrolls):
  *
  * - peek: the handle and the first card; the map gets the rest.
  * - half: the starting height; map and list share the screen.
@@ -109,34 +110,36 @@ export function createSheet(layout: HTMLElement, sheet: HTMLElement, content: HT
   });
   handle.addEventListener('pointercancel', end);
 
-  // The list: an upward swipe raises the sheet until it is full, then
-  // scrolls; a downward one at the top of the list lowers it.
-  let touch: { y: number; x: number; decided: boolean; sheet: boolean } | null = null;
-  content.addEventListener('touchstart', (e) => {
-    if (!PHONE.matches || e.touches.length !== 1) return (touch = null, undefined);
-    touch = { y: e.touches[0].clientY, x: e.touches[0].clientX, decided: false, sheet: false };
-  }, { passive: true });
-  content.addEventListener('touchmove', (e) => {
-    if (!touch) return;
-    const { clientX: x, clientY: y } = e.touches[0];
-    if (!touch.decided) {
-      const dy = y - touch.y;
-      if (Math.abs(dy) < 2 && Math.abs(x - touch.x) < 2) return;
-      touch.decided = true;
-      touch.sheet = Math.abs(dy) >= Math.abs(x - touch.x)
-        && (dy < 0 ? stop !== 'full' : content.scrollTop <= 0 && stop !== 'peek');
-      if (touch.sheet) begin(touch.y);
+  // The list at peek: one card, nothing to scroll, so a swipe up there
+  // raises the sheet (app.css turns the list's own panning off at peek).
+  // At half and full the list only scrolls.
+  let swipe: { y: number; moved: boolean } | null = null;
+  let swipeClick = false;
+  content.addEventListener('pointerdown', (e) => {
+    swipeClick = false;
+    swipe = PHONE.matches && stop === 'peek' && e.pointerType !== 'mouse' && e.isPrimary ? { y: e.clientY, moved: false } : null;
+  });
+  content.addEventListener('pointermove', (e) => {
+    if (!swipe) return;
+    if (!swipe.moved) {
+      if (Math.abs(swipe.y - e.clientY) <= 6) return;
+      swipe.moved = true;
+      begin(swipe.y);
     }
-    if (!touch.sheet) return;
-    e.preventDefault(); // the list doesn't scroll while the sheet moves
-    move(y);
-  }, { passive: false });
-  const touchEnd = () => {
-    if (touch?.sheet) end();
-    touch = null;
+    move(e.clientY);
+  });
+  const swipeEnd = () => {
+    if (swipe?.moved) end();
+    swipe = null;
   };
-  content.addEventListener('touchend', touchEnd);
-  content.addEventListener('touchcancel', touchEnd);
+  content.addEventListener('pointerup', swipeEnd);
+  content.addEventListener('pointercancel', swipeEnd);
+  // A swipe isn't a tap on the card it started on.
+  content.addEventListener('click', (e) => {
+    if (swipeClick) e.stopPropagation(), e.preventDefault();
+    swipeClick = false;
+  }, true);
+  content.addEventListener('pointerup', () => (swipeClick = !!swipe?.moved), true);
 
   // ---------- layout ----------
   // At peek, its height follows the first card and the selection bar.
