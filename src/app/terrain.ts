@@ -25,11 +25,12 @@ const ON_ABOVE = 1;
 const FLAT_BELOW = 8;
 /** MapLibre's default. */
 const MAX_PITCH = 60;
-/** No 3D below this zoom: relief can't be seen, and terrain on the globe
- * draws badly. Zooming out past it drops the terrain at once and levels the
- * map out when the move ends; the map can't be tilted there, and the button
- * hides. */
+/** No 3D below this zoom: relief can't be seen, and a tilted globe looks
+ * wrong. The tilt allowed shrinks from MAX_PITCH at FULL_TILT_ZOOM to none
+ * here, so zooming out of 3D levels the map out on the way, never showing
+ * the globe side-on; below it the terrain goes and the button hides. */
 const MIN_ZOOM = 6;
+const FULL_TILT_ZOOM = 8;
 
 // One exaggeration everywhere: enough to lift rolling hills (as around the
 // DRC's Ebola images) without making the Himalaya absurd. Fixed, because
@@ -73,15 +74,16 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
   const zoomedOut = () => map.getZoom() < MIN_ZOOM;
 
   map.on('pitch', () => { if (map.getPitch() > ON_ABOVE && !zoomedOut()) setOn(true); });
+  /** Turned out of 3D by zooming out: north goes back up once the zoom ends. */
+  let northPending = false;
   map.on('moveend', () => {
     if (map.isMoving()) return;
-    const pitch = map.getPitch();
-    if (zoomedOut()) {
-      if (pitch > 0) flatten();
-      else map.setMaxPitch(0);
-      return;
+    if (northPending && zoomedOut()) {
+      northPending = false;
+      if (map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 400 });
     }
     if (!on) return;
+    const pitch = map.getPitch();
     if (pitch === 0) {
       setOn(false);
       if (map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 400 });
@@ -92,12 +94,16 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
     button.hidden = !on && zoomedOut();
   }
   function onZoom(): void {
-    if (zoomedOut()) {
+    const zoom = map.getZoom();
+    const max = MAX_PITCH * Math.min(1, Math.max(0, (zoom - MIN_ZOOM) / (FULL_TILT_ZOOM - MIN_ZOOM)));
+    // Clamps the tilt without stopping a zoom under way. Only when it changes
+    // by a step worth seeing, or reaches either end.
+    const current = map.getMaxPitch();
+    if (Math.abs(max - current) > 0.5 || (max !== current && (max === 0 || max === MAX_PITCH))) map.setMaxPitch(max);
+    if (zoomedOut() && on) {
       setOn(false);
-      // Locked flat once it's level (now, or when the move ends): locking a
-      // tilted map would snap it flat mid-move.
-      if (map.getPitch() === 0) map.setMaxPitch(0);
-    } else if (map.getMaxPitch() !== MAX_PITCH) map.setMaxPitch(MAX_PITCH);
+      northPending = true;
+    }
     place();
   }
   map.on('zoom', onZoom);
