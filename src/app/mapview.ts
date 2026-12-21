@@ -89,7 +89,7 @@ export interface MapView {
 // style (which then has no glyphs URL: see withoutDownloads in vite.config.ts).
 const REGULAR_FONT = typeof basemapStyle === 'string' || basemapStyle.glyphs ? ['Noto Sans Regular'] : ['Noto Sans Regular', 'system-ui'];
 
-const WATER = 'rgb(187, 200, 211)';
+const WATER = '#c9d6df';
 
 /**
  * Soft light and shadow over the globe (.globe-shade in app.css), kept on
@@ -304,7 +304,7 @@ export function createMapView(container: string, start: { center: [number, numbe
     // Only a trace of MapLibre's atmosphere at the globe's edge (globe-shade
     // below gives the depth), gone by the time it flattens.
     map.setSky({ 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.12, 5, 0.12, 7, 0] });
-    // Positron's sea, a touch bluer.
+    // Positron's sea, a touch bluer and lighter.
     if (map.getLayer('water')) map.setPaintProperty('water', 'fill-color', WATER);
     // Until the first tiles have drawn, the globe is only the background
     // layer, which in Positron is the land colour: a white disc. Show it as
