@@ -23,7 +23,12 @@ const TILT = 60;
 const ON_ABOVE = 1;
 /** ...and a tilt left below this one is taken as "flat": it levels out and goes. */
 const FLAT_BELOW = 8;
-/** Below this zoom relief can't be seen, so the button hides (unless 3D is on). */
+/** MapLibre's default. */
+const MAX_PITCH = 60;
+/** No 3D below this zoom: relief can't be seen, and terrain on the globe
+ * draws badly. Zooming out past it drops the terrain at once and levels the
+ * map out when the move ends; the map can't be tilted there, and the button
+ * hides. */
 const MIN_ZOOM = 6;
 
 // One exaggeration everywhere: enough to lift rolling hills (as around the
@@ -65,10 +70,18 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
   /** Level out with north up; the terrain goes once it's flat. */
   const flatten = () => map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
 
-  map.on('pitch', () => { if (map.getPitch() > ON_ABOVE) setOn(true); });
+  const zoomedOut = () => map.getZoom() < MIN_ZOOM;
+
+  map.on('pitch', () => { if (map.getPitch() > ON_ABOVE && !zoomedOut()) setOn(true); });
   map.on('moveend', () => {
-    if (!on || map.isMoving()) return;
+    if (map.isMoving()) return;
     const pitch = map.getPitch();
+    if (zoomedOut()) {
+      if (pitch > 0) flatten();
+      else map.setMaxPitch(0);
+      return;
+    }
+    if (!on) return;
     if (pitch === 0) {
       setOn(false);
       if (map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 400 });
@@ -76,10 +89,19 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
   });
 
   function place(): void {
-    button.hidden = !on && map.getZoom() < MIN_ZOOM;
+    button.hidden = !on && zoomedOut();
   }
-  map.on('zoom', place);
-  place();
+  function onZoom(): void {
+    if (zoomedOut()) {
+      setOn(false);
+      // Locked flat once it's level (now, or when the move ends): locking a
+      // tilted map would snap it flat mid-move.
+      if (map.getPitch() === 0) map.setMaxPitch(0);
+    } else if (map.getMaxPitch() !== MAX_PITCH) map.setMaxPitch(MAX_PITCH);
+    place();
+  }
+  map.on('zoom', onZoom);
+  onZoom();
   button.addEventListener('click', () => {
     if (on) flatten();
     else map.easeTo({ pitch: TILT, duration: 800 });
