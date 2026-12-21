@@ -245,6 +245,12 @@ function renderQuery(f: Footprint, nodata: boolean): string {
   );
 }
 
+/** The render settings the map's tiles ask TiTiler for, for the details
+ * dialog: band expression, stretch, nodata, or the item's own. */
+export function renderSettings(f: Footprint, nodata: boolean): string {
+  return decodeURIComponent(renderQuery(f, nodata).replace(/^&/, '')).replace(/&/g, ' · ');
+}
+
 /**
  * Pixel size in metres. Some files in EPSG:4326 report it in degrees
  * (5.6e-6 for a 0.62 m image), which would read as "0 cm".

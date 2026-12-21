@@ -34,6 +34,7 @@ import * as items from './items';
 import { createSearch } from './search';
 import { loadCatalogue } from './catalogue';
 import { buildingsFor, type Buildings } from './buildings';
+import { detailsOpen, openDetails, type DetailsExtras } from './details';
 
 // Cards load their image only when scrolled into view, so a long list is
 // cheap; the next page is added as the end of the list comes into view.
@@ -954,6 +955,10 @@ function retitle(el: HTMLLIElement, f: Footprint): void {
   if (box && box.textContent !== t) box.textContent = t;
 }
 
+/** The ⓘ on each card: the image's details (details.ts). Out of the tab
+ * order: the I key does the same for the active image. */
+const CARD_INFO = `<button type="button" class="card-info" tabindex="-1" aria-label="Image details" title="Image details (I)"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="4.9" r="0.95" fill="currentColor"/></svg></button>`;
+
 function captureCard(e: Entry): string {
   const f = e.members[0];
   const thumb = `<img data-clean-src="${esc(items.cardThumbUrl(f))}" alt="" decoding="async" />`;
@@ -963,7 +968,7 @@ function captureCard(e: Entry): string {
       <div class="title" title="${esc(f.title)}">${esc(cardTitle(f))}</div>
       <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
       <div class="chips">${captureChipsHtml(e)}</div>
-    </div></li>`;
+    </div>${CARD_INFO}</li>`;
 }
 
 function card(f: Footprint): string {
@@ -974,7 +979,7 @@ function card(f: Footprint): string {
       <div class="title" title="${esc(f.title)}">${esc(cardTitle(f))}</div>
       <div class="sub">${esc(displaySub(f)) || '&nbsp;'}</div>
       <div class="chips">${chipsHtml(f)}</div>
-    </div></li>`;
+    </div>${CARD_INFO}</li>`;
 }
 
 /** While footprint tiles for this view are still loading (first visit, or a
@@ -1268,6 +1273,7 @@ function renderSidebar(): void {
     : listIsNewest && !activeEntry() ? '' : nav.label;
   countLabel.textContent = label + hidden;
   const content = $('#content');
+  content.classList.toggle('notable-list', listIsNewest); // no ⓘ on its cards
   const html = renderList();
   if (html === LIST) reconcileList(content);
   else if (html) content.innerHTML = html;
@@ -1389,6 +1395,42 @@ function toggleAll(fs: Footprint[]): Promise<void> {
   const rest = selectedImages().filter((s) => !ids.has(s.id));
   return setSelection(fs.every((f) => state.selection.has(f.id)) ? rest : [...rest, ...fs], { history: 'replace' });
 }
+/**
+ * The details dialog (details.ts): for a card's ⓘ, that card's image (a
+ * capture's: the active scene if it is one of them, else its first, with
+ * arrows through them all); otherwise the active image, with its capture's
+ * scenes if it has any.
+ */
+function showDetails(from?: HTMLElement): void {
+  let scenes: Footprint[];
+  let at: string | undefined = active()?.f.id;
+  if (from) {
+    const { capture, image } = cardTarget(from);
+    scenes = capture ? capture.members : image ? [image] : [];
+    if (!capture) at = image?.id;
+  } else {
+    const a = active();
+    if (!a) return;
+    const e = entryOf.get(a.f.id);
+    scenes = e && e.members.length > 1 && e.members.some((m) => m.id === a.f.id) ? e.members : [a.f];
+  }
+  const index = Math.max(0, scenes.findIndex((s) => s.id === at));
+  openDetails(scenes, index, detailsExtras);
+}
+
+function detailsExtras(f: Footprint): DetailsExtras {
+  const s = state.selection.get(f.id);
+  // As writeUrl spells it, but with the slash left as it is: easier to read.
+  const link = `${location.origin}${location.pathname}#item=${encodeURIComponent(f.collection)}/${encodeURIComponent(f.id)}`;
+  return {
+    area: areaOf(f),
+    buildings: s?.buildings?.count ?? buildingCounts.get(`${f.collection}/${f.id}`),
+    country: countries.get(f.id),
+    nodata: s?.nodata,
+    link,
+  };
+}
+
 /** What a card's id stands for: a capture, or an image in the list. */
 function cardTarget(el: HTMLElement | null): { capture?: Entry; image?: Footprint } {
   const id = el?.closest<HTMLElement>('.card')?.dataset.id;
@@ -1453,6 +1495,7 @@ sidebar.addEventListener('click', (e) => {
   const el = e.target as HTMLElement;
   const button = el.closest<HTMLElement>('[data-action]');
   if (button) return void onAction(button.dataset.action!);
+  if (el.closest('.card-info')) return showDetails(el);
   const { capture, image } = cardTarget(el);
   if (capture) openCapture(capture, e);
   else if (image) openCard(image, e);
@@ -1508,8 +1551,14 @@ const STEP_KEYS: Record<string, 'previous' | 'next'> = {
   ArrowRight: 'next', ArrowDown: 'next', ']': 'next',
 };
 window.addEventListener('keydown', (e) => {
+  if (detailsOpen()) return; // its own keys (details.ts), and Esc closes it
   if (e.target instanceof HTMLElement && e.target.matches('input, select, textarea')) return;
   if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if ((e.key === 'i' || e.key === 'I') && !e.shiftKey && active()) {
+    e.preventDefault();
+    showDetails();
+    return;
+  }
   const direction = STEP_KEYS[e.key];
   if (direction) {
     e.preventDefault(); // nor scroll the list
