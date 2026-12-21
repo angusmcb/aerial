@@ -41,9 +41,18 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 .list-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .globe-control { touch-action: manipulation; }
 .globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-/* MapLibre's (i) credits button: light grey rather than black. */
-.maplibregl-ctrl-attrib-button { opacity: 0.35; }
-.maplibregl-ctrl-attrib-button:hover { opacity: 0.7; }
+/* MapLibre's (i) credits button: as tall as the buildings chip (30px), in
+   its white with its faint ring, the icon light grey rather than black. */
+#map .maplibregl-ctrl-attrib.maplibregl-compact { min-height: 26px; padding: 2px 30px 2px 0; border-radius: 15px; background: rgba(255, 255, 255, 0.94); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
+#map .maplibregl-ctrl-attrib.maplibregl-compact-show { padding: 6px 36px 6px 12px; }
+#map .maplibregl-ctrl-attrib-button {
+  width: 30px; height: 30px; border-radius: 15px; background-color: transparent;
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%23a3a3a8' fill-rule='evenodd'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E");
+  background-position: center; background-size: 26px; background-repeat: no-repeat;
+}
+#map .maplibregl-ctrl-attrib-button:hover, #map .maplibregl-compact-show .maplibregl-ctrl-attrib-button {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%236b6b70' fill-rule='evenodd'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E");
+}
 #content { overflow: auto; flex: 1; }
 
 .cards { list-style: none; margin: 0; padding: 0; }
@@ -221,9 +230,9 @@ dialog.details::backdrop { background: rgb(15 22 32 / 45%); }
   .sheet-handle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
   #content { overscroll-behavior: contain; }
   .layout[data-sheet=peek] #content { touch-action: none; } /* a swipe there moves the sheet (sheet.ts) */
-  /* No filters on phones (main.ts keeps the defaults), and no list header:
-     its globe button floats over the map's top-left corner instead. */
-  #filters, #count, .image-nav button:not(.globe-control) { display: none; }
+  /* No list header: its globe button floats over the map's top-left
+     corner instead. */
+  #count, .image-nav button:not(.globe-control) { display: none; }
   .list-head:not([hidden]), .list-tools, .image-nav { display: contents; }
   /* Round buttons over the map: the globe at the left, search at the right,
      which opens into a bar across the top. */
@@ -242,9 +251,17 @@ dialog.details::backdrop { background: rgb(15 22 32 / 45%); }
   .search.open .search-box { display: block; }
   .search-box input { height: 44px; padding: 0 44px 0 16px; border: 0; border-radius: 22px; background: #fff; font-size: 16px; box-shadow: 0 1px 4px rgb(0 0 0 / 22%); }
   .search-box input:focus { background: #fff; }
-  .search-clear { right: 4px; width: 36px; height: 36px; font-size: 20px; }
-  .search .search-results { left: 0; right: 0; top: calc(100% + 6px); max-height: calc(100dvh - 80px - env(safe-area-inset-top)); border: 0; border-radius: 12px; box-shadow: 0 4px 20px rgb(0 0 0 / 22%); }
+  .search-clear { font-size: 20px; }
+  .search .search-results { left: 0; right: 0; top: calc(100% + 6px); max-height: calc(var(--visible-height, 100dvh) - 70px - env(safe-area-inset-top)); border: 0; border-radius: 12px; box-shadow: 0 4px 20px rgb(0 0 0 / 22%); }
   .search-row { padding-block: 8px; }
+  body.on-globe .layout[data-sheet=full] .globe-intro { opacity: 0; visibility: hidden; transition: opacity 200ms, visibility 0s 200ms; }
+}
+/* Any phone, upright or on its side (main.ts PHONE): no filters (it keeps
+   the defaults), and the intro on the globe's empty sky. */
+@media (max-width: 720px), (max-height: 500px) {
+  #filters { display: none; }
+  html, body { overscroll-behavior: none; } /* no page bounce around the map */
+  :is(.card, button) { -webkit-tap-highlight-color: transparent; }
   /* The intro moves onto the globe's empty sky, where the list loses nothing. */
   .intro { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; } /* still read out */
   .globe-intro {
@@ -254,7 +271,33 @@ dialog.details::backdrop { background: rgb(15 22 32 / 45%); }
     opacity: 0; visibility: hidden; transition: opacity 400ms, visibility 0s 400ms;
   }
   body.on-globe .globe-intro { opacity: 1; visibility: visible; transition: opacity 400ms; }
-  body.on-globe .layout[data-sheet=full] .globe-intro { opacity: 0; visibility: hidden; transition: opacity 200ms, visibility 0s 200ms; }
+}
+/* A phone on its side: too short for a bottom sheet, so the list stays
+   beside the map, narrower, with its header but nothing above the search. */
+@media (max-height: 500px) and (min-width: 721px) {
+  :root { --sidebar: 320px; }
+  body { height: 100dvh; }
+  aside { padding-left: env(safe-area-inset-left); }
+  .search { padding-block: 8px; }
+  .search-box input { font-size: 16px; }
+  .list-head { padding-block: 2px; }
+  .image-nav button { width: 36px; height: 36px; }
+  .globe-intro { padding-inline: 24px; }
+}
+/* Touch screens: finger-sized targets (44px, Apple's minimum) for the small
+   controls. Most keep their look and get a larger invisible area around
+   them; the card's ⓘ stays small on purpose (it is a minor feature). */
+@media (pointer: coarse) {
+  :is(.details-copy, .selection-bar .link) { position: relative; } /* the others are placed already */
+  :is(.details-copy, .map-chip, .selection-bar .link, .maplibregl-ctrl-attrib-button)::after { content: ""; position: absolute; }
+  .details-copy::after { inset: -10px -6px; }
+  .map-chip::after { inset: -7px -4px; }
+  .selection-bar .link::after { inset: -12px -6px; }
+  .maplibregl-ctrl-attrib-button::after { inset: -7px; }
+  .details-close { width: 44px; height: 44px; margin: -10px -10px 0 0; }
+  .details-scenes button { width: 36px; height: 36px; }
+  .search-clear { width: 44px; height: 44px; right: 0; }
+  .more { padding: 10px 18px; }
 }
 @media (prefers-reduced-motion: reduce) {
   #map, aside, .globe-intro, #map .maplibregl-ctrl-scale { transition: none; }

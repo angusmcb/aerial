@@ -109,7 +109,7 @@ function globeZoom(): number {
 }
 // Phones have no filters (too much for the room): the defaults, whatever
 // the link says.
-const PHONE = matchMedia('(max-width: 720px)').matches;
+const PHONE = matchMedia('(max-width: 720px), (max-height: 500px)').matches;
 function readFilters(p: URLSearchParams): State['filters'] {
   if (PHONE) p = new URLSearchParams();
   return {

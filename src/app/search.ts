@@ -88,6 +88,12 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
     root.classList.add('open');
     input.focus();
   });
+  // iOS lays its keyboard over the page instead of resizing it: the
+  // results are kept to the part of the screen still in sight (app.css).
+  const vv = window.visualViewport;
+  const fitResults = () => vv && root.style.setProperty('--visible-height', `${vv.height}px`);
+  vv?.addEventListener('resize', fitResults);
+  fitResults();
   let foldTimer = 0;
   input.addEventListener('focus', () => {
     clearTimeout(foldTimer);
