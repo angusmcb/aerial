@@ -23,14 +23,18 @@ const TILT = 60;
 const ON_ABOVE = 1;
 /** ...and a tilt left below this one is taken as "flat": it levels out and goes. */
 const FLAT_BELOW = 8;
-/** MapLibre's default. */
-const MAX_PITCH = 60;
-/** No 3D below this zoom: relief can't be seen, and a tilted globe looks
- * wrong. The tilt allowed shrinks from MAX_PITCH at FULL_TILT_ZOOM to none
- * here, so zooming out of 3D levels the map out on the way, never showing
- * the globe side-on; below it the terrain goes and the button hides. */
-const MIN_ZOOM = 6;
-const FULL_TILT_ZOOM = 8;
+/** The most the map can be tilted grows steadily from none at MIN_ZOOM to
+ * MAX_PITCH at FULL_TILT_ZOOM (degrees). So zooming out of 3D turns the view
+ * steadily back to looking straight down, flat before the globe (which
+ * looks wrong tilted) begins to curve away; and below MIN_ZOOM there's no
+ * 3D at all, nor the button. */
+const MIN_ZOOM = 10;
+const FULL_TILT_ZOOM = 14;
+const MAX_PITCH = 80;
+
+function maxPitchAt(zoom: number): number {
+  return MAX_PITCH * Math.min(1, Math.max(0, (zoom - MIN_ZOOM) / (FULL_TILT_ZOOM - MIN_ZOOM)));
+}
 
 // One exaggeration everywhere: enough to lift rolling hills (as around the
 // DRC's Ebola images) without making the Himalaya absurd. Fixed, because
@@ -95,7 +99,7 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
   }
   function onZoom(): void {
     const zoom = map.getZoom();
-    const max = MAX_PITCH * Math.min(1, Math.max(0, (zoom - MIN_ZOOM) / (FULL_TILT_ZOOM - MIN_ZOOM)));
+    const max = maxPitchAt(zoom);
     // Clamps the tilt without stopping a zoom under way. Only when it changes
     // by a step worth seeing, or reaches either end.
     const current = map.getMaxPitch();

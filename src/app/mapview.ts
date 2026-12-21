@@ -302,8 +302,14 @@ export function createMapView(container: string, start: { center: [number, numbe
     map.setProjection({ type: 'globe' });
     shadeGlobe(map);
     // Only a trace of MapLibre's atmosphere at the globe's edge (globe-shade
-    // below gives the depth), gone by the time it flattens.
-    map.setSky({ 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.12, 5, 0.12, 7, 0] });
+    // below gives the depth), gone by the time it flattens. The sky shows
+    // only over a steeply tilted 3D map (terrain.ts): a pale one, with the
+    // far ground fading into haze, in place of the page's dark blue.
+    map.setSky({
+      'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.12, 5, 0.12, 7, 0],
+      'sky-color': '#cfe0ec', 'horizon-color': '#eef1f2', 'fog-color': '#eef1f2',
+      'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.75,
+    });
     // Positron's sea, a touch bluer and lighter.
     if (map.getLayer('water')) map.setPaintProperty('water', 'fill-color', WATER);
     // Until the first tiles have drawn, the globe is only the background
