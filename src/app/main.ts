@@ -324,11 +324,17 @@ function loadNewest(): void {
       for (const { footprint, bbox } of list) items.rememberBbox(footprint, bbox);
       newest = list.map((n) => n.footprint);
       notableNotes = new Map(newest.flatMap((f) => (f.notable ? [[`${f.collection}/${f.id}`, f.notable] as const] : [])));
-      if (spinning) refreshFromMap();
+      // Waited for (on the globe, or on the way back to it): shown now.
+      if (listIsNewest && !state.selection.size) showNewest(newest);
+      else if (spinning) refreshFromMap();
     },
     (err) => {
       console.warn(err);
       newestLoading = null; // the footprints in view meanwhile; try again next spin
+      if (listIsNewest) {
+        listIsNewest = false;
+        refreshFromMap();
+      }
     },
   );
 }
@@ -344,13 +350,22 @@ function showNewest(list: Footprint[]): void {
   items.prefetch(state.visible);
 }
 
+/** The notable list is on its way: an empty list, saying "Loading". */
+function waitForNewest(): void {
+  setVisible([]);
+  state.hidden = 0;
+  renderSidebar();
+}
+
 function refreshFromMap(): void {
   if (holdListDuringMove) return;
   state.zoom = map.getZoom();
   // On the way to the selected image: hold the list until the map lands.
   if (flyingToSelected) return renderSidebar();
-  listIsNewest = spinning && !!newest && !state.selection.size;
-  if (listIsNewest) return showNewest(newest!);
+  // On the globe the notable list, or "Loading" while it is on its way
+  // (not the globe's footprints for a moment before it).
+  listIsNewest = spinning && !!(newest || newestLoading) && !state.selection.size;
+  if (listIsNewest) return newest ? showNewest(newest) : waitForNewest();
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
   const unique = uniqueFootprints(view.visibleFootprints());
@@ -955,7 +970,7 @@ function card(f: Footprint): string {
  * fast zoom out to tiles not fetched yet), or the list is held for the map
  * on its way to the selection, "no imagery" would be wrong; the list is
  * refreshed once they're in, or it has landed. */
-const listLoading = () => !finding && !state.visible.length && (flyingToSelected || !footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
+const listLoading = () => !finding && !state.visible.length && (flyingToSelected || (listIsNewest && !newest) || !footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
 // Calculate the destination first so the camera can make one eased move.
 let finding = false;
@@ -1534,7 +1549,11 @@ view.ready.then(async () => {
   // first search doesn't wait for it. (Not on 'idle': the spinning globe
   // never goes idle.)
   void firstDrawn.then(() => setTimeout(() => {
-    const start = () => void loadCatalogue().catch(() => undefined);
+    const start = () => {
+      void loadCatalogue().catch(() => undefined);
+      // Opened on a link: the notable list ready for Return to globe.
+      loadNewest();
+    };
     if ('requestIdleCallback' in window) requestIdleCallback(start, { timeout: 2000 });
     else start();
   }, 1500));
@@ -1702,10 +1721,9 @@ function returnToGlobe() {
   // the globe's tiles replace the current view. (If the return is
   // interrupted, the next refresh shows the images in view.)
   loadNewest();
-  if (newest) {
-    listIsNewest = true;
-    showNewest(newest);
-  }
+  listIsNewest = true;
+  if (newest) showNewest(newest);
+  else waitForNewest(); // shown when it comes (see loadNewest)
   holdListDuringMove = true;
   globeButton.hidden = true;
   map.once('moveend', () => {
