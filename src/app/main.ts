@@ -75,6 +75,29 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 // ---------- URL state ----------
 const params = new URLSearchParams(location.hash.slice(1));
 
+/**
+ * A link to images opens on them, not on the globe: their STAC items are
+ * asked for at once (before the map is made), and the map stays out of
+ * sight until it has jumped there (see openOnLink).
+ */
+const linkedItems = params.has('lat') ? [] : params.getAll('item').filter((item) => item.includes('/'));
+const linkedStac = new Map(linkedItems.map((item) => {
+  const [collection, id] = item.split('/');
+  const info = fetchStac(collection, id);
+  info.catch(() => undefined); // reported where it is awaited
+  return [item, info] as const;
+}));
+let openingLink = linkedItems.length > 0;
+if (openingLink) document.getElementById('map')?.classList.add('opening-link');
+/** The map in sight: after the jump to the linked images, or without it. */
+function openOnLink(): void {
+  if (!openingLink) return;
+  openingLink = false;
+  $('#map').classList.remove('opening-link');
+}
+// Not for ever, if STAC is slow: then it flies there as usual.
+if (openingLink) setTimeout(openOnLink, 4000);
+
 function globeZoom(): number {
   const el = document.getElementById('map');
   const size = el ? Math.min(el.clientWidth, el.clientHeight) : 600;
@@ -436,7 +459,9 @@ function zoomToSelected(bbox = landingBbox()): void {
   }
   // Before fitTo: stopping the flight it replaces ends that one at once.
   const id = ++flight;
-  fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true });
+  // Opening a link: straight there, no flight from the globe.
+  fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true }, openingLink ? 0 : undefined);
+  openOnLink();
   const landed = () => {
     if (id !== flight) return;
     groupView = null; // once: zooming to it again (Enter, the button) goes to the image
@@ -447,6 +472,7 @@ function zoomToSelected(bbox = landingBbox()): void {
       if (id !== flight || !flyingToSelected) return;
       flyingToSelected = false;
       refreshFromMap();
+      revealSelected(); // the list is new here: its card in sight
     };
     if (map.isSourceLoaded('footprints')) return show();
     const loaded = (e: MapSourceDataEvent) => {
@@ -544,6 +570,8 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   if (!fs.length) scheduleRefresh(); // drops images only the selection kept in the list
   renderSidebar(); // the cards are marked at once; the images follow
   if (!fs.length) return;
+  // Opening a link with the bboxes known: there before the previews load.
+  if (openingLink && opts.zoom && selectionBbox()) zoomToSelected();
   const one = fs.length === 1;
   await Promise.all(fresh.map((s) => load(s, { zoom: !!opts.zoom && one })));
   // Already selected, or several at once: go there now.
@@ -924,9 +952,10 @@ function card(f: Footprint): string {
 }
 
 /** While footprint tiles for this view are still loading (first visit, or a
- * fast zoom out to tiles not fetched yet), "no imagery" would be wrong; the
- * 'sourcedata' handler refreshes once they're in. */
-const listLoading = () => !finding && !state.visible.length && (!footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
+ * fast zoom out to tiles not fetched yet), or the list is held for the map
+ * on its way to the selection, "no imagery" would be wrong; the list is
+ * refreshed once they're in, or it has landed. */
+const listLoading = () => !finding && !state.visible.length && (flyingToSelected || !footprintsSeen || wideningFromEmpty || !map.isSourceLoaded('footprints'));
 
 // Calculate the destination first so the camera can make one eased move.
 let finding = false;
@@ -1641,7 +1670,9 @@ view.ready.then(async () => {
 
   await selectFromUrl(params, !params.has('lat'));
   writeUrl(); // drops lat/lon/z from older links
-  if (!params.has('lat') && !params.has('item')) spin();
+  // No images from the link (none named, or none found): the globe.
+  if (!params.has('lat') && !state.selection.size) spin();
+  openOnLink();
   if (!spinning) scheduleRefresh();
 
   // Back and Forward (and hand-edited links) move between selections.
@@ -1779,7 +1810,12 @@ async function selectFromUrl(p: URLSearchParams, zoom: boolean): Promise<void> {
   if (!wanted.length) return backToImages();
   const found = await Promise.allSettled(wanted.map(async (item) => {
     const [collection, id] = item.split('/');
-    return current.get(item) ?? (await fetchStac(collection, id)).footprint;
+    const known = current.get(item);
+    if (known) return known;
+    const info = await (linkedStac.get(item) ?? fetchStac(collection, id));
+    linkedStac.delete(item); // once: Back to this link later asks again
+    items.rememberBbox(info.footprint, info.bbox);
+    return info.footprint;
   }));
   if (new URLSearchParams(location.hash.slice(1)).getAll('item').join('\n') !== wanted.join('\n')) return;
   for (const r of found) if (r.status === 'rejected') console.warn('Could not restore selected item', r.reason);

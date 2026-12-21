@@ -16,6 +16,9 @@ button, select, input { font: inherit; color: inherit; }
 .layout { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 0; }
 /* Space around the globe: night blue, a shade lighter behind the globe. */
 #map { position: relative; min-height: 0; background: #1d2d41 radial-gradient(ellipse at 50% 45%, #253a54 0%, #1d2d41 50%, #172436 100%); }
+/* Opening a link to images: no globe while the map jumps to them (main.ts). */
+#map.opening-link { background: #eeede9; }
+#map.opening-link :is(.maplibregl-canvas-container, .globe-shade) { visibility: hidden; }
 /* Over the globe (placed by mapview.ts): lit softly from the upper left,
    a little darker towards its edge, with a faint shadow. Meant to give it
    depth without being noticed. */

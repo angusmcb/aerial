@@ -1001,8 +1001,13 @@ function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
   return b[0] <= b[2] ? b : undefined;
 }
 
-export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18, eventData?: object): void {
-  map.fitBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom, duration: 1200 }, eventData);
+export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18, eventData?: object, duration = 1200): void {
+  // Already there (the image's exact bbox after a jump to it): no flight to
+  // the same place, holding the list for nothing.
+  const to = map.cameraForBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom });
+  if (to?.center && to.zoom !== undefined && !map.isMoving() && Math.abs(to.zoom - map.getZoom()) < 0.01 &&
+      map.project(to.center).dist(map.project(map.getCenter())) < 1) duration = 0;
+  map.fitBounds(bbox, { padding: IMAGE_FIT_PADDING, maxZoom, duration }, eventData);
 }
 
 function dotImage(): ImageData {
