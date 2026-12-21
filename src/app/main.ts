@@ -266,8 +266,10 @@ function sortFootprints(list: Footprint[]): Footprint[] {
 // Keep the original list across image switches, including previous/next navigation.
 // Restoring its rows immediately lets the sidebar recover its scroll position
 // while MapLibre reloads the tiles for the previous camera.
-function captureListView() {
+function captureListView(onGlobe: boolean) {
   return {
+    /** Left from the globe: Back returns to it, spinning with the notable list. */
+    onGlobe,
     camera: {
       center: map.getCenter(), zoom: map.getZoom(),
       bearing: map.getBearing(), pitch: map.getPitch(), roll: map.getRoll(),
@@ -280,6 +282,7 @@ let holdListDuringMove = false;
 let listView: ReturnType<typeof captureListView> | null = null;
 
 function backToImages(): void {
+  if (listView?.onGlobe) return returnToGlobe();
   if (listView) {
     const camera = listView.camera;
     const distance = Math.abs(map.getZoom() - camera.zoom);
@@ -565,6 +568,7 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   const shown = noted && oneCapture ? groupShown(noted, notableNotes.get(`${noted.collection}/${noted.id}`)!) : null;
   groupView = noted && shown && shown.count > 1 && shown.bbox ? { id: noted.id, bbox: shown.bbox } : null;
   if (groupView && noted && shown) void selectGroup(noted, shown.members, fs.map((f) => f.id));
+  const fromGlobe = spinning || listIsNewest;
   stopFinding();
   stopGlobe();
   const ids = fs.map((f) => f.id);
@@ -572,7 +576,7 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   // On its way to the selection (once a bbox is known): not "out of view" yet.
   flyingToSelected = !!(fs.length && opts.zoom);
   if (flyingToSelected && map.getZoom() < 4) view.preconnectBasemap();
-  if (fs.length && !state.selection.size) listView = captureListView();
+  if (fs.length && !state.selection.size) listView = captureListView(fromGlobe);
   if (!fs.length) listView = null;
   const next = new Map<string, Selected>();
   const fresh: Selected[] = [];
