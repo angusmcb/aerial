@@ -6,7 +6,7 @@ import { globeZoomForSize } from './zoom';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages, setClip } from './edges';
 import './app.css';
-import type { MapGeoJSONFeature } from 'maplibre-gl';
+import type { MapGeoJSONFeature, MapSourceDataEvent } from 'maplibre-gl';
 import { createMapView, fitTo } from './mapview';
 import {
   DEFAULT_FILTERS,
@@ -416,6 +416,10 @@ function landingBbox(): Bbox | null {
   return [Math.min(b[0], g[0]), Math.min(b[1], g[1]), Math.max(b[2], g[2]), Math.max(b[3], g[3])];
 }
 
+/** The latest flight to the selection: one replaced on its way (a group's
+ * box arriving after its card's image) lands for nothing. */
+let flight = 0;
+
 function zoomToSelected(bbox = landingBbox()): void {
   if (!bbox || !state.selection.size) {
     flyingToSelected = false;
@@ -430,11 +434,33 @@ function zoomToSelected(bbox = landingBbox()): void {
     view.warmImagery(only.f, only.bbox, only.nodata, IMAGE_ZOOM_LIMIT);
     if (state.showBuildings) view.warmBuildings(only.f.id, only.bbox, IMAGE_ZOOM_LIMIT);
   }
+  // Before fitTo: stopping the flight it replaces ends that one at once.
+  const id = ++flight;
   fitTo(map, bbox, IMAGE_ZOOM_LIMIT, { toSelected: true });
   const landed = () => {
-    flyingToSelected = false;
+    if (id !== flight) return;
     groupView = null; // once: zooming to it again (Enter, the button) goes to the image
-    refreshFromMap(); // the list for where it landed
+    // The list for where it landed, once: from the footprint tiles there
+    // when they are all in, not rebuilt as each one arrives. (A move by
+    // hand meanwhile has ended the hold, see movestart.)
+    const show = () => {
+      if (id !== flight || !flyingToSelected) return;
+      flyingToSelected = false;
+      refreshFromMap();
+    };
+    if (map.isSourceLoaded('footprints')) return show();
+    const loaded = (e: MapSourceDataEvent) => {
+      if (e.sourceId !== 'footprints' || !map.isSourceLoaded('footprints')) return;
+      map.off('sourcedata', loaded);
+      clearTimeout(timeout);
+      show();
+    };
+    // Not for ever, if a tile hangs.
+    const timeout = window.setTimeout(() => {
+      map.off('sourcedata', loaded);
+      show();
+    }, 2000);
+    map.on('sourcedata', loaded);
   };
   if (map.isMoving()) map.once('moveend', landed);
   else landed();
@@ -1641,7 +1667,14 @@ function returnToGlobe() {
   const lng = map.getCenter().lng;
   const zoom = globeZoom();
   map.stop();
-  // Keep the sidebar steady while the globe's tiles replace the current view.
+  // The notable list at once, not after the flight; then held steady while
+  // the globe's tiles replace the current view. (If the return is
+  // interrupted, the next refresh shows the images in view.)
+  loadNewest();
+  if (newest) {
+    listIsNewest = true;
+    showNewest(newest);
+  }
   holdListDuringMove = true;
   globeButton.hidden = true;
   map.once('moveend', () => {
