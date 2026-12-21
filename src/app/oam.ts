@@ -352,6 +352,27 @@ export function providerLabel(f: Footprint): string {
   return sourceLabel(f.collection).toLowerCase().includes(p.toLowerCase()) ? '' : p;
 }
 
+/**
+ * The one ID a scene has wherever it is listed: a Vantor catalog ID, or a
+ * Planet scene ID ("planet:20261207_074516_42_2544"). Planet uploads some
+ * disaster scenes to OpenAerialMap too, titled with the bare scene ID and
+ * the file named `cog-<scene ID>_visual.tif`.
+ */
+export function sceneKey(f: Footprint): string | null {
+  const planet = planetSceneId(f);
+  return planet ? `planet:${planet}` : catalogId(f);
+}
+
+const PLANET_SCENE = /^\d{8}_\d{6}_\w+$/;
+function planetSceneId(f: Footprint): string | null {
+  if (f.collection === 'planet-opendata') return f.id;
+  if (!/\bplanet\b/i.test(f.provider)) return null;
+  const title = f.title.trim();
+  if (PLANET_SCENE.test(title)) return title;
+  const file = /\/cog-(\d{8}_\d{6}_\w+?)_visual\.tif$/.exec(f.cogUrl ?? '')?.[1];
+  return file ?? null;
+}
+
 export function catalogId(f: Footprint): string | null {
   if (f.collection === 'vantor-opendata') return f.id.toUpperCase();
   if (!/vantor|maxar|digital ?globe/i.test(`${f.provider} ${f.title}`)) return null;
@@ -360,16 +381,18 @@ export function catalogId(f: Footprint): string | null {
 }
 
 /**
- * Vantor scenes in the vantor-opendata collection have often also been
- * uploaded to OpenAerialMap as separate files ("Vantor 10400100B90B7700").
- * Keep one entry per catalog ID, preferring the Vantor original for its
- * metadata (catalog ID, off-nadir, cloud cover, pre/post phase); the others
- * hang off it as `alsoIn`, since their files can be much smaller downloads.
+ * Vantor and Planet scenes in their own collections have often also been
+ * uploaded to OpenAerialMap as separate files ("Vantor 10400100B90B7700",
+ * "20261207_074516_42_2544"). Keep one entry per scene (see sceneKey),
+ * preferring the original for its metadata (event title, off-nadir, cloud
+ * cover, pre/post phase); the others hang off it as `alsoIn`, since their
+ * files can be much smaller downloads.
  */
+const ORIGINALS = new Set(['vantor-opendata', 'planet-opendata']);
 export function dedupe(list: Footprint[]): { kept: Footprint[]; hidden: Footprint[] } {
   const groups = new Map<string, Footprint[]>();
   for (const f of list) {
-    const id = catalogId(f);
+    const id = sceneKey(f);
     if (id) groups.set(id, [...(groups.get(id) ?? []), f]);
   }
   // In the list's order: a group where its first image was (the notable
@@ -377,17 +400,17 @@ export function dedupe(list: Footprint[]): { kept: Footprint[]; hidden: Footprin
   const kept: Footprint[] = [];
   const hidden: Footprint[] = [];
   for (const f of list) {
-    const id = catalogId(f);
+    const id = sceneKey(f);
     const group = id ? groups.get(id)! : null;
     if (!group) {
       kept.push(f);
       continue;
     }
     if (group[0] !== f) continue;
-    // Only a Vantor original stands in for the others: it is the whole
-    // scene. OAM uploads sharing a catalog ID without one are often tiles of
-    // that scene (up to 17 files around Anguilla), so they all stay.
-    const original = group.find((g) => g.collection === 'vantor-opendata');
+    // Only a Vantor or Planet original stands in for the others: it is the
+    // whole scene. OAM uploads sharing a catalog ID without one are often
+    // tiles of that scene (up to 17 files around Anguilla), so they all stay.
+    const original = group.find((g) => ORIGINALS.has(g.collection));
     if (!original) {
       kept.push(...group);
       continue;

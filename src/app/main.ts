@@ -372,7 +372,10 @@ function refreshFromMap(): void {
   // Keep the previous list in place while the camera is in flight.
   if (finding && (targetZoom === null || map.isMoving() || !map.isSourceLoaded('footprints'))) return;
   const unique = uniqueFootprints(view.visibleFootprints());
-  const { kept, hidden } = dedupe(unique);
+  // Selected images join before de-duplicating: the tiles may hold an OAM
+  // copy of a scene but not the original (at low zoom, or not yet rebuilt),
+  // and the selected original must then stand in for the copy.
+  const { kept, hidden } = dedupe(withSelected(unique));
   if (finding) {
     // A user interruption must never trigger another automatic move.
     if (kept.length < 2 && state.zoom > 0.01 && Math.abs(state.zoom - targetZoom!) < 0.01) {
@@ -381,7 +384,7 @@ function refreshFromMap(): void {
     }
     stopFinding();
   }
-  setVisible(sortFootprints(withSelected(kept)));
+  setVisible(sortFootprints(kept));
   growSelectedCaptures();
   // Only short lists display a filtered-out count. The unfiltered query
   // can be more expensive than the list query itself at globe zoom.
