@@ -8,6 +8,7 @@ import { observeCleanImages, setClip } from './edges';
 import './app.css';
 import type { MapGeoJSONFeature, MapSourceDataEvent } from 'maplibre-gl';
 import { createMapView, fitTo } from './mapview';
+import { addTerrain } from './terrain';
 import {
   DEFAULT_FILTERS,
   PLATFORMS,
@@ -161,6 +162,7 @@ const view = createMapView('map', {
   zoom: state.zoom,
 });
 const map = view.map;
+void view.ready.then(() => addTerrain(map, $<HTMLButtonElement>('#terrain-toggle')));
 
 /** Each footprint's extent so far, from the pieces of it the tiles hold
  * (until its STAC bbox is in): enough to tell whether two Vantor strips, or
