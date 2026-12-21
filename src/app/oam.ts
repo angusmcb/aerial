@@ -149,41 +149,35 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
   };
 }
 
-// The newest images across the catalogue, for the list on the spinning
-// globe: from the edge worker, which keeps a copy of this STAC search (a few
-// ms instead of 0.5-1.2 s), or from STAC itself if the worker can't answer.
-const NEWEST_QUERY = 'search?limit=100&sortby=-datetime&fields=id,collection,bbox,properties,assets.visual.href,assets.visual.file:size,assets.thumbnail.href';
-const NEWEST_URL = 'https://edge.angusmcb.com/feeds/oam-newest.json';
-// The notable list: the last ~3 months scored by the worker (tiles-worker
-// src/notable.ts), humanitarian imagery and disasters weighted up, one image
-// per upload burst or satellite event, best first. Only the worker makes it.
+// The list on the spinning globe: the last ~3 months scored by the edge
+// worker (tiles-worker src/notable.ts), humanitarian imagery and disasters
+// weighted up, one image per upload burst or satellite event, best first,
+// with hand-picked older scenes mixed in. Only the worker makes it: when it
+// can't be had, the globe lists the images in view instead.
 const NOTABLE_URL = 'https://edge.angusmcb.com/feeds/oam-notable.json';
 
-export type NewestKind = 'notable' | 'newest';
 export interface Newest { footprint: Footprint; bbox: [number, number, number, number] }
 
-/** The notable list; the newest if the notable can't be had. */
-export async function fetchNewest(): Promise<{ kind: NewestKind; list: Newest[] }> {
-  let kind: NewestKind = 'notable';
-  const get = async (url: string, timeout = 6000) => {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeout) });
-    if (!res.ok) throw new Error(`newest: HTTP ${res.status}`);
+/** The notable list. */
+export async function fetchNewest(): Promise<Newest[]> {
+  // The feed can take several seconds when the worker's copy in that
+  // location has to be made (a year of imagery); the images in view stand
+  // in meanwhile.
+  const get = async () => {
+    const res = await fetch(NOTABLE_URL, { signal: AbortSignal.timeout(30_000) });
+    if (!res.ok) throw new Error(`notable: HTTP ${res.status}`);
     return res.json();
   };
-  const newest = () => get(NEWEST_URL).catch(() => get(`${STAC_URL}/${NEWEST_QUERY}`));
-  // The notable feed can take several seconds when the worker's copy in
-  // that location has to be made or read under load (a year of imagery);
-  // the images in view stand in meanwhile. Giving up after 6 s swapped them
-  // for the newest list, which then stayed: only an error or a long wait
-  // falls back to it now.
-  const d = await get(NOTABLE_URL, 30_000).catch(() => ((kind = 'newest'), newest()));
+  // Once more after a pause: the first request after the computer wakes can
+  // fail before the network is back.
+  const d = await get().catch(() => new Promise((r) => setTimeout(r, 2000)).then(get));
   const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
     .map((f: any) => ({ footprint: fromStacItem(f), bbox: stacBbox(f.bbox) }));
   for (const f of d.features ?? []) {
     const t = f.properties?.notable?.title;
     if (f.id && typeof t === 'string' && t.trim()) feedTitles.set(`${f.collection ?? 'openaerialmap'}/${f.id}`, t.trim());
   }
-  return { kind, list };
+  return list;
 }
 
 // Titles the notable feed gives its hand-picked scenes (tiles-worker

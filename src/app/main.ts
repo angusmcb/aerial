@@ -19,7 +19,6 @@ import {
   fetchStac,
   fetchFootprints,
   fetchNewest,
-  type NewestKind,
   displaySub,
   displayTitle,
   fmtArea,
@@ -284,16 +283,13 @@ let wideningFromEmpty = false;
 // ---------- notable worldwide ----------
 // On the spinning globe the list is the notable imagery anywhere (the last
 // few months scored by the edge worker, humanitarian and disaster imagery
-// first, one image per upload burst or satellite event; the newest if the
-// worker can't make it), not what
+// first, one image per upload burst or satellite event), not what
 // faces the camera: there at once (one small request to the edge worker,
 // before any footprint tiles), steady while the globe turns, and complete
 // (the low-zoom footprint tiles drop small images: 45 of the newest 100).
 // A touch of the map, or a pick, goes back to the images in view.
 let newest: Footprint[] | null = null;
 let newestLoading: Promise<void> | null = null;
-/** Which list `newest` holds: the notable one, or the newest as a fallback. */
-let newestKind: NewestKind = 'notable';
 /** The notable list's notes, by collection/id: the chips are redrawn later
  * (building counts) from other copies of the same footprint. */
 let notableNotes = new Map<string, NonNullable<Footprint['notable']>>();
@@ -301,10 +297,9 @@ let notableNotes = new Map<string, NonNullable<Footprint['notable']>>();
 let listIsNewest = false;
 function loadNewest(): void {
   newestLoading ??= fetchNewest().then(
-    ({ kind, list }) => {
+    (list) => {
       for (const { footprint, bbox } of list) items.rememberBbox(footprint, bbox);
       newest = list.map((n) => n.footprint);
-      newestKind = kind;
       notableNotes = new Map(newest.flatMap((f) => (f.notable ? [[`${f.collection}/${f.id}`, f.notable] as const] : [])));
       if (spinning) refreshFromMap();
     },
@@ -320,7 +315,7 @@ if (!params.has('lat') && !params.has('item')) loadNewest();
 function showNewest(list: Footprint[]): void {
   // The notable list comes best first: keep its order.
   const kept = dedupe(list.filter(passesFilters)).kept;
-  setVisible(newestKind === 'notable' ? kept : sortFootprints(kept));
+  setVisible(kept);
   state.hidden = 0;
   renderSidebar();
   items.prefetch(state.visible);
@@ -724,7 +719,7 @@ function groupShown(f: Footprint, n: NonNullable<Footprint['notable']>): { count
 /** The notable group an image's card stands for, on the notable list, when
  * the filters pass more than one of its images. */
 function shownGroup(f: Footprint): { n: NonNullable<Footprint['notable']>; members: GroupMember[] } | undefined {
-  const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
+  const n = listIsNewest ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
   if (!n?.members) return undefined;
   const { members } = groupShown(f, n);
   return members.length > 1 ? { n, members } : undefined;
@@ -767,7 +762,7 @@ function loadGroupBuildings(f: Footprint): void {
 
 /** On the notable list: how many of an image's group the filters pass. */
 function notableChipsHtml(f: Footprint): string {
-  const n = listIsNewest && newestKind === 'notable' ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
+  const n = listIsNewest ? notableNotes.get(`${f.collection}/${f.id}`) : undefined;
   if (!n) return '';
   const { count } = groupShown(f, n);
   const more = count > 1
