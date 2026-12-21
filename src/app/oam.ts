@@ -2,7 +2,7 @@ import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 // OpenAerialMap data access: footprint properties, TiTiler URLs, STAC items,
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
-import { PREVIEW_URL, STAC_URL, TITILER_URL } from '../stac';
+import { PREVIEW_URL, STAC_URL, TITILER_URL, stacBbox } from '../stac';
 
 export const FOOTPRINTS_PMTILES = 'https://s3.amazonaws.com/oin-hotosm-prod/global-data.pmtiles';
 /** Edge tiles (tiles-worker): z/x/y tiles from PMTiles archives, cached by Cloudflare. */
@@ -89,7 +89,7 @@ export async function fetchStac(collection: string, id: string, signal?: AbortSi
   const g = f.geometry;
   const real = (f.collection ?? collection) !== 'openaerialmap' || p['oam:footprint_source'] === 'mask';
   return {
-    bbox: f.bbox,
+    bbox: stacBbox(f.bbox),
     outline: real && (g?.type === 'Polygon' || g?.type === 'MultiPolygon') ? g : null,
     footprint: fromStacItem(f, collection),
   };
@@ -103,7 +103,7 @@ export async function fetchFootprints(collection: string, ids: string[], signal?
   if (!res.ok) throw new Error(`STAC ${collection}: HTTP ${res.status}`);
   return ((await res.json()).features ?? [])
     .filter((f: any) => f?.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
-    .map((f: any) => ({ footprint: fromStacItem(f, collection), bbox: [f.bbox[0], f.bbox[1], f.bbox[2], f.bbox[3]] }));
+    .map((f: any) => ({ footprint: fromStacItem(f, collection), bbox: stacBbox(f.bbox) }));
 }
 
 /** A STAC item as a footprint, with the fields the footprint tiles carry. */
@@ -133,14 +133,14 @@ export function fromStacItem(f: any, collection = 'openaerialmap'): Footprint {
         group: Number(p.notable.group?.size) || 1,
         satellite: String(p.notable.group?.key ?? '').startsWith(f.collection) && f.collection !== 'openaerialmap',
         groupBbox: Array.isArray(p.notable.group?.bbox) && p.notable.group.bbox.length === 4 && p.notable.group.bbox.every(Number.isFinite)
-          ? p.notable.group.bbox : undefined,
+          ? stacBbox(p.notable.group.bbox) : undefined,
         members: Array.isArray(p.notable.group?.members)
           ? p.notable.group.members.filter((m: any) => Array.isArray(m) && m.length >= 5).map((m: any): GroupMember => ({
             id: String(m[0]),
             gsd: typeof m[1] === 'number' ? m[1] : null,
             date: String(m[2] ?? ''),
             platform: String(m[3] ?? ''),
-            bbox: Array.isArray(m[4]) && m[4].length === 4 && m[4].every(Number.isFinite) ? [m[4][0], m[4][1], m[4][2], m[4][3]] : null,
+            bbox: Array.isArray(m[4]) && m[4].length === 4 && m[4].every(Number.isFinite) ? stacBbox(m[4]) : null,
             area: typeof m[5] === 'number' && m[5] > 0 ? m[5] : null,
           }))
           : undefined,
@@ -178,7 +178,7 @@ export async function fetchNewest(): Promise<{ kind: NewestKind; list: Newest[] 
   // falls back to it now.
   const d = await get(NOTABLE_URL, 30_000).catch(() => ((kind = 'newest'), newest()));
   const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
-    .map((f: any) => ({ footprint: fromStacItem(f), bbox: f.bbox }));
+    .map((f: any) => ({ footprint: fromStacItem(f), bbox: stacBbox(f.bbox) }));
   for (const f of d.features ?? []) {
     const t = f.properties?.notable?.title;
     if (f.id && typeof t === 'string' && t.trim()) feedTitles.set(`${f.collection ?? 'openaerialmap'}/${f.id}`, t.trim());

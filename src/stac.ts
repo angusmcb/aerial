@@ -21,6 +21,16 @@ export interface OamItem {
   crs?: string;
 }
 
+/**
+ * A STAC bbox as [west, south, east, north]. Some OAM items have their
+ * latitudes the wrong way round (Freetown, DroneTM 2025: south 8.500, north
+ * 8.397), which drew the image upside down between them. West may be east
+ * of east (an image across the antimeridian), so only latitudes are swapped.
+ */
+export function stacBbox(b: number[]): [number, number, number, number] {
+  return [b[0]!, Math.min(b[1]!, b[3]!), b[2]!, Math.max(b[1]!, b[3]!)];
+}
+
 export async function fetchItem(id: string): Promise<OamItem> {
   const res = await fetch(`${STAC_URL}/collections/${COLLECTION}/items/${encodeURIComponent(id)}`);
   if (!res.ok) throw new Error(`STAC item ${id}: HTTP ${res.status}`);
@@ -32,7 +42,7 @@ export async function fetchItem(id: string): Promise<OamItem> {
     title: f.properties.title ?? f.id,
     date: (f.properties.datetime ?? f.properties.start_datetime ?? '').slice(0, 10),
     gsd: f.properties.gsd,
-    bbox: f.bbox,
+    bbox: stacBbox(f.bbox),
     // Some older assets are listed as http://; the bucket serves https too.
     cogUrl: String(visual.href).replace(/^http:\/\//, 'https://'),
     fileSize: visual['file:size'],

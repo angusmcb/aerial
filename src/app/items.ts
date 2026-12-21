@@ -3,7 +3,7 @@
 //  - exact bbox (batched STAC searches)
 //  - how the COG marks nodata (TiTiler /info: Mask, Alpha, Nodata or None)
 //  - the 512 px map placeholder, warmed into the browser cache
-import { PREVIEW_URL, STAC_URL, titilerFetch } from '../stac';
+import { PREVIEW_URL, STAC_URL, stacBbox, titilerFetch } from '../stac';
 import { cleanPreview, type Mask } from './cleanpool';
 import { frameOf, frameRun } from './cleaning';
 import { paletteOf, provideClean, registerPalette, setThumbnailSource } from './edges';
@@ -267,7 +267,7 @@ export async function fetchBboxes(list: Footprint[]): Promise<void> {
         const outline = feat.properties?.['oam:footprint_source'] === 'mask';
         if (outline) sourceOutlines.add(key(f));
         if (outline && typeof area === 'number' && area > 0) footprintAreas.set(key(f), area);
-        if (feat.bbox?.length === 4) rememberBbox(f, feat.bbox);
+        if (feat.bbox?.length === 4) rememberBbox(f, stacBbox(feat.bbox));
       }
     } catch {
       /* prefetch is best-effort */
