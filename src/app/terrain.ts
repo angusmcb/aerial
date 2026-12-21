@@ -17,23 +17,23 @@ import type { Map as MlMap } from 'maplibre-gl';
 const SOURCE = 'terrain-dem';
 const HILLSHADE = 'terrain-hillshade';
 const MAPTERHORN = 'https://tiles.mapterhorn.com';
-/** The button's tilt. */
-const TILT = 60;
 /** Terrain comes on past this pitch (degrees)... */
 const ON_ABOVE = 1;
 /** ...and a tilt left below this one is taken as "flat": it levels out and goes. */
 const FLAT_BELOW = 8;
-/** The most the map can be tilted grows steadily from none at MIN_ZOOM to
- * MAX_PITCH at FULL_TILT_ZOOM (degrees). So zooming out of 3D turns the view
+/** The most the map can be tilted grows from none at MIN_ZOOM to MAX_PITCH at
+ * FULL_TILT_ZOOM (degrees): quickly at first, then easing in, so a fair
+ * tilt is there soon after 3D starts. Zooming out of 3D turns the view
  * steadily back to looking straight down, flat before the globe (which
- * looks wrong tilted) begins to curve away; and below MIN_ZOOM there's no
- * 3D at all, nor the button. */
-const MIN_ZOOM = 10;
-const FULL_TILT_ZOOM = 14;
-const MAX_PITCH = 80;
+ * looks wrong tilted) curves away; below MIN_ZOOM there's no 3D at all,
+ * nor the button. */
+const MIN_ZOOM = 7;
+const FULL_TILT_ZOOM = 13;
+const MAX_PITCH = 75;
 
 function maxPitchAt(zoom: number): number {
-  return MAX_PITCH * Math.min(1, Math.max(0, (zoom - MIN_ZOOM) / (FULL_TILT_ZOOM - MIN_ZOOM)));
+  const t = Math.min(1, Math.max(0, (zoom - MIN_ZOOM) / (FULL_TILT_ZOOM - MIN_ZOOM)));
+  return MAX_PITCH * (1 - (1 - t) ** 1.5);
 }
 
 // One exaggeration everywhere: enough to lift rolling hills (as around the
@@ -152,8 +152,9 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
   onZoom();
   button.addEventListener('click', () => {
     if (on) return flatten();
-    wanted = TILT;
+    // As steep as the zoom allows, and steeper as you zoom in.
+    wanted = MAX_PITCH;
     setOn(true);
-    map.easeTo({ pitch: TILT, duration: 800 });
+    map.easeTo({ pitch: MAX_PITCH, duration: 800 });
   });
 }
