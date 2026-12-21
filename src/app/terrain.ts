@@ -72,12 +72,33 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
     } else map.setTerrain(null);
   }
 
+  /** The tilt asked for (the button's, or where a hand tilt was left).
+   * Where the zoom allows less, the map tilts as far as it can, and further
+   * as you zoom in, until it gets there. */
+  let wanted = 0;
+  /** Tilting by hand: the tilt isn't held up then, so it can go back down. */
+  let tiltingByHand = false;
+
   /** Level out with north up; the terrain goes once it's flat. */
-  const flatten = () => map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+  const flatten = () => {
+    wanted = 0;
+    updateLimits();
+    map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
+  };
 
   const zoomedOut = () => map.getZoom() < MIN_ZOOM;
 
+  map.on('pitchstart', (e) => {
+    if (!('originalEvent' in e && e.originalEvent)) return;
+    tiltingByHand = true;
+    updateLimits();
+  });
   map.on('pitch', () => { if (map.getPitch() > ON_ABOVE && !zoomedOut()) setOn(true); });
+  map.on('pitchend', (e) => {
+    if (!tiltingByHand || !('originalEvent' in e && e.originalEvent)) return;
+    tiltingByHand = false;
+    wanted = map.getPitch();
+  });
   /** Turned out of 3D by zooming out: north goes back up once the zoom ends. */
   let northPending = false;
   map.on('moveend', () => {
@@ -86,34 +107,53 @@ export function addTerrain(map: MlMap, button: HTMLButtonElement): void {
       northPending = false;
       if (map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 400 });
     }
-    if (!on) return;
+    if (!on || wanted >= FLAT_BELOW) return; // held low by the zoom, it rises as you zoom in
     const pitch = map.getPitch();
-    if (pitch === 0) {
+    // Tilted some other way (the app restoring a view): that's the tilt wanted.
+    if (pitch >= FLAT_BELOW) wanted = pitch;
+    // Left nearly flat: level out and leave 3D.
+    else if (pitch === 0) {
       setOn(false);
       if (map.getBearing() !== 0) map.easeTo({ bearing: 0, duration: 400 });
-    } else if (pitch < FLAT_BELOW) flatten();
+    } else flatten();
   });
 
   function place(): void {
     button.hidden = !on && zoomedOut();
   }
+
+  /** Sets the tilt range for the zoom. MapLibre clamps the tilt into it
+   * without stopping a zoom under way, which a camera move would: the top
+   * levels the map out on the way out, the bottom lifts it towards the
+   * wanted tilt on the way in (by at most a couple of degrees a step, so a
+   * tilt that's further off catches up smoothly). Only by steps worth
+   * seeing, or to either end. */
+  function updateLimits(): void {
+    const max = maxPitchAt(map.getZoom());
+    const min = on && !tiltingByHand ? Math.min(wanted, max, Math.max(map.getMinPitch(), map.getPitch() + 2)) : 0;
+    const changed = (next: number, current: number) =>
+      Math.abs(next - current) > 0.5 || (next !== current && (next === 0 || next === MAX_PITCH || next === max));
+    const setMax = () => { if (changed(max, map.getMaxPitch())) map.setMaxPitch(max); };
+    const setMin = () => { if (changed(min, map.getMinPitch())) map.setMinPitch(min); };
+    // The order that keeps the bottom at or under the top throughout.
+    if (max < map.getMinPitch()) { setMin(); setMax(); } else { setMax(); setMin(); }
+  }
+
   function onZoom(): void {
-    const zoom = map.getZoom();
-    const max = maxPitchAt(zoom);
-    // Clamps the tilt without stopping a zoom under way. Only when it changes
-    // by a step worth seeing, or reaches either end.
-    const current = map.getMaxPitch();
-    if (Math.abs(max - current) > 0.5 || (max !== current && (max === 0 || max === MAX_PITCH))) map.setMaxPitch(max);
     if (zoomedOut() && on) {
       setOn(false);
+      wanted = 0;
       northPending = true;
     }
+    updateLimits();
     place();
   }
   map.on('zoom', onZoom);
   onZoom();
   button.addEventListener('click', () => {
-    if (on) flatten();
-    else map.easeTo({ pitch: TILT, duration: 800 });
+    if (on) return flatten();
+    wanted = TILT;
+    setOn(true);
+    map.easeTo({ pitch: TILT, duration: 800 });
   });
 }
