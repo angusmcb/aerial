@@ -32,6 +32,7 @@ import {
 } from './oam';
 import * as items from './items';
 import { createSearch } from './search';
+import { createSheet } from './sheet';
 import { loadCatalogue } from './catalogue';
 import { buildingsFor, type Buildings } from './buildings';
 import { detailsOpen, openDetails, type DetailsExtras } from './details';
@@ -71,6 +72,8 @@ interface Selected {
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
+// Phones: the sidebar as a bottom sheet over the map (sheet.ts).
+const sheet = createSheet($('.layout'), $('#sidebar'), $('#content'));
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 // ---------- URL state ----------
@@ -104,7 +107,11 @@ function globeZoom(): number {
   const size = el ? Math.min(el.clientWidth, el.clientHeight) : 600;
   return globeZoomForSize(size);
 }
+// Phones have no filters (too much for the room): the defaults, whatever
+// the link says.
+const PHONE = matchMedia('(max-width: 720px)').matches;
 function readFilters(p: URLSearchParams): State['filters'] {
+  if (PHONE) p = new URLSearchParams();
   return {
     source: p.get('source') ?? '',
     platform: p.get('platform') ?? '',
@@ -541,6 +548,7 @@ function revealSelected(): void {
 
 /** Select just this image, or none. */
 function select(f: Footprint | null, opts: { zoom?: boolean } = {}): Promise<void> {
+  if (f) sheet.lower();
   return setSelection(f ? [f] : [], opts);
 }
 
@@ -937,9 +945,6 @@ function renderFilters(): void {
     <select data-filter="date" aria-label="Capture date">${options(DATES, f.date, 'All dates')}</select>
     <select data-filter="resolution" aria-label="Resolution">${options(RESOLUTIONS, f.resolution, 'Any resolution')}</select>
     ${activeFilterCount(f) ? '<button class="link" data-action="clear-filters">Reset</button>' : ''}`;
-  // The phone layout's toggle (app.css) says how many filters are on.
-  const n = activeFilterCount(f);
-  $('#filters-toggle').textContent = n ? `Filters (${n})` : 'Filters';
   document
     .querySelectorAll<HTMLSelectElement>('#filters select')
     .forEach((s) => s.classList.toggle('active', s.value !== DEFAULT_FILTERS[s.dataset.filter as keyof typeof DEFAULT_FILTERS]));
@@ -1534,10 +1539,6 @@ $('#buildings-chip').addEventListener('click', () => {
   state.showBuildings = !state.showBuildings;
   view.setBuildingsVisible(state.showBuildings);
   renderBuildingsChip();
-});
-$('#filters-toggle').addEventListener('click', () => {
-  const open = document.body.classList.toggle('show-filters');
-  $('#filters-toggle').setAttribute('aria-expanded', String(open));
 });
 sidebar.addEventListener('change', (e) => {
   const el = e.target as HTMLSelectElement;

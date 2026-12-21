@@ -70,6 +70,9 @@ const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void {
   root.lang = labels[language] ? language : 'en';
   root.innerHTML = `
+    <button class="search-open" type="button" aria-label="${prompt}">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+    </button>
     <div class="search-box">
       <input type="search" id="search-input" dir="auto" placeholder="${prompt}" autocomplete="off" spellcheck="false"
         role="combobox" aria-expanded="false" aria-controls="search-results" aria-label="${prompt}" aria-autocomplete="list" />
@@ -79,6 +82,23 @@ export function createSearch(root: HTMLElement, hooks: SearchHooks): () => void 
   const input = root.querySelector<HTMLInputElement>('input')!;
   const clear = root.querySelector<HTMLButtonElement>('.search-clear')!;
   const panel = root.querySelector<HTMLDivElement>('.search-results')!;
+  // Phones (app.css): a round button over the map that opens into the bar,
+  // which folds back once the box loses focus.
+  root.querySelector('.search-open')!.addEventListener('click', () => {
+    root.classList.add('open');
+    input.focus();
+  });
+  let foldTimer = 0;
+  input.addEventListener('focus', () => {
+    clearTimeout(foldTimer);
+    root.classList.add('open');
+  });
+  // Later, not at once: the × takes the focus away and gives it back.
+  input.addEventListener('blur', () => {
+    foldTimer = window.setTimeout(() => {
+      if (document.activeElement !== input) root.classList.remove('open');
+    }, 250);
+  });
 
   let rows: Row[] = [];
   let active = -1;

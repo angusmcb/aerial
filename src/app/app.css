@@ -41,7 +41,6 @@ aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px 
 .list-tools { display: flex; align-items: center; gap: 10px; margin-left: auto; }
 .globe-control { touch-action: manipulation; }
 .globe-control:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-#filters-toggle { display: none; }
 /* MapLibre's (i) credits button: light grey rather than black. */
 .maplibregl-ctrl-attrib-button { opacity: 0.35; }
 .maplibregl-ctrl-attrib-button:hover { opacity: 0.7; }
@@ -118,6 +117,8 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 .search-clear[hidden] { display: none; }
 .search-results { position: absolute; left: 8px; right: 8px; top: calc(100% - 4px); z-index: 10; max-height: 70vh; overflow: auto; background: #fff; border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgb(0 0 0 / 12%); }
 .search-results[hidden] { display: none; }
+/* The phones' search button and the sheet's handle (below). */
+.search-open, .sheet-handle { display: none; }
 .search-group { padding: 8px 10px 2px; font-size: 11px; color: var(--muted); }
 .search-row { display: flex; flex-direction: column; padding: 5px 10px; cursor: pointer; }
 .search-row:hover, .search-row.active { background: var(--bg-soft); }
@@ -201,32 +202,59 @@ dialog.details::backdrop { background: rgb(15 22 32 / 45%); }
   .details dl { grid-template-columns: 1fr; gap: 0; }
   .details dd { margin-bottom: 6px; }
   body { height: 100dvh; }
-  .layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 52% 48%;
-    transition: grid-template-rows 320ms cubic-bezier(.22, .7, .22, 1);
-  }
+  /* The sidebar as a bottom sheet over the map (sheet.ts sets --sheet, its
+     height, and --sheet-map, the part of it the map makes room for). The
+     map runs on under the sheet's rounded top. */
+  .layout { position: relative; display: block; overflow: hidden; --sheet: 48%; --sheet-map: 48%; }
+  #map { position: absolute; inset: 0 0 calc(var(--sheet-map) - 12px); transition: bottom 320ms cubic-bezier(.22, .7, .22, 1); }
+  #map :is(.maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right), #map .map-chip { bottom: 12px; }
+  #map .map-chip { bottom: 22px; }
   aside {
-    order: 2; min-width: 0; border-right: 0; border-top: 1px solid var(--line);
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 3; height: var(--sheet); min-width: 0;
+    border: 0; border-radius: 12px 12px 0 0; box-shadow: 0 -1px 0 rgb(0 0 0 / 6%), 0 -4px 16px rgb(0 0 0 / 14%);
     padding-bottom: env(safe-area-inset-bottom);
+    transition: height 320ms cubic-bezier(.22, .7, .22, 1);
   }
-  body:not(.show-filters) #filters { display: none; }
-  #filters-toggle { display: inline; }
-  .image-nav button { width: 36px; height: 36px; } /* finger-sized */
-  .search-box input { font-size: 16px; }
-  .search .search-results { max-height: calc(48dvh - 64px - env(safe-area-inset-bottom)); }
-  .list-head { flex-wrap: wrap; gap: 4px; padding-block: 4px; }
-  .filters { max-height: 24dvh; overflow-y: auto; padding: 6px 12px; }
+  .layout.sheet-dragging :is(#map, aside) { transition: none; }
+  .sheet-handle { display: block; flex: none; position: relative; width: 100%; height: 22px; padding: 0; border: 0; border-radius: 12px 12px 0 0; background: none; cursor: grab; touch-action: none; }
+  .sheet-handle::before { content: ""; position: absolute; left: 50%; top: 8px; width: 36px; height: 5px; margin-left: -18px; border-radius: 3px; background: #d0d0d4; }
+  .sheet-handle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+  #content { overscroll-behavior: contain; }
+  /* No filters on phones (main.ts keeps the defaults), and no list header:
+     its globe button floats over the map's top-left corner instead. */
+  #filters, #count, .image-nav button:not(.globe-control) { display: none; }
+  .list-head:not([hidden]), .list-tools, .image-nav { display: contents; }
+  /* Round buttons over the map: the globe at the left, search at the right,
+     which opens into a bar across the top. */
+  .image-nav .globe-control, .search-open {
+    position: fixed; top: calc(10px + env(safe-area-inset-top)); z-index: 20; display: grid; place-items: center;
+    width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: #fff; color: var(--fg);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 22%); cursor: pointer;
+  }
+  .image-nav .globe-control { left: 10px; }
+  .image-nav .globe-control svg { width: 20px; height: 20px; }
+  .search { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px; z-index: 21; padding: 0; border: 0; }
+  .search-open { position: static; }
+  .search .search-box { display: none; }
+  .search.open { left: 10px; }
+  .search.open .search-open { display: none; }
+  .search.open .search-box { display: block; }
+  .search-box input { height: 44px; padding: 0 44px 0 16px; border: 0; border-radius: 22px; background: #fff; font-size: 16px; box-shadow: 0 1px 4px rgb(0 0 0 / 22%); }
+  .search-box input:focus { background: #fff; }
+  .search-clear { right: 4px; width: 36px; height: 36px; font-size: 20px; }
+  .search .search-results { left: 0; right: 0; top: calc(100% + 6px); max-height: calc(100dvh - 80px - env(safe-area-inset-top)); border: 0; border-radius: 12px; box-shadow: 0 4px 20px rgb(0 0 0 / 22%); }
+  .search-row { padding-block: 8px; }
   /* The intro moves onto the globe's empty sky, where the list loses nothing. */
   .intro { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; padding: 0; } /* still read out */
   .globe-intro {
     display: block; position: absolute; top: 0; left: 0; right: 0; z-index: 2; margin: 0;
-    padding: 12px 16px; text-align: center; font-size: 13px; line-height: 1.4;
+    padding: calc(14px + env(safe-area-inset-top)) 64px 12px; text-align: center; font-size: 13px; line-height: 1.4;
     color: rgb(255 255 255 / 85%); text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
     opacity: 0; visibility: hidden; transition: opacity 400ms, visibility 0s 400ms;
   }
   body.on-globe .globe-intro { opacity: 1; visibility: visible; transition: opacity 400ms; }
+  body.on-globe .layout[data-sheet=full] .globe-intro { opacity: 0; visibility: hidden; transition: opacity 200ms, visibility 0s 200ms; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .layout, .globe-intro, #map .maplibregl-ctrl-scale { transition: none; }
+  #map, aside, .globe-intro, #map .maplibregl-ctrl-scale { transition: none; }
 }
