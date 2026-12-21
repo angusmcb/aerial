@@ -35,3 +35,25 @@ test('OAM uploads not credited to Planet are left alone', () => {
   const { kept } = dedupe([other, planet('20261118_040833_ssc12_u0001')]);
   assert.equal(kept.length, 2);
 });
+
+test('A Planet copy on OAM is left out even when its original is not in the list', () => {
+  const { kept, hidden } = dedupe([oamCopy('d', '20261218_075217_89_300b'), planet('20261207_074544_39_2571')]);
+  assert.deepEqual(kept.map((f) => f.id), ['20261207_074544_39_2571']);
+  assert.deepEqual(hidden.map((f) => f.id), ['d']);
+});
+
+test('Planet scene IDs are found inside longer titles', () => {
+  const list = [
+    oamCopy('e', '20260826_050125_99_255f', '[Post] 20260826_050125_99_255f'),
+    { ...oamCopy('f', '20260527_053217_72_254a', '[PRE 2026 Nepal Flash Floods] 20260527_053217_72_254a'), cogUrl: 'https://x/6a41.tif' },
+    planet('20260826_050125_99_255f'),
+  ];
+  const { kept, hidden } = dedupe(list);
+  assert.deepEqual(kept.map((f) => f.id), ['20260826_050125_99_255f']);
+  assert.deepEqual(hidden.map((f) => f.id).sort(), ['e', 'f']);
+});
+
+test('Older Planet uploads without a scene ID stay', () => {
+  const beirut = { id: 'g', collection: 'openaerialmap', provider: 'Planet Labs', title: 'Planet - Port Beirut - 20200805T083844Z', cogUrl: 'https://x/5f33.tif' };
+  assert.deepEqual(dedupe([beirut]).kept.map((f) => f.id), ['g']);
+});

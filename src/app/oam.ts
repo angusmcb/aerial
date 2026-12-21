@@ -361,22 +361,21 @@ export function providerLabel(f: Footprint): string {
 /**
  * The one ID a scene has wherever it is listed: a Vantor catalog ID, or a
  * Planet scene ID ("planet:20261207_074516_42_2544"). Planet uploads some
- * disaster scenes to OpenAerialMap too, titled with the bare scene ID and
- * the file named `cog-<scene ID>_visual.tif`.
+ * disaster scenes to OpenAerialMap too, with the scene ID in the title
+ * ("20261218_075217_89_300b", "[Post] 20260826_050125_99_255f") or the file
+ * name (`cog-<scene ID>_visual.tif`).
  */
 export function sceneKey(f: Footprint): string | null {
   const planet = planetSceneId(f);
   return planet ? `planet:${planet}` : catalogId(f);
 }
 
-const PLANET_SCENE = /^\d{8}_\d{6}_\w+$/;
+// PlanetScope and Pelican "20261207_074516_42_2544", SkySat "20261118_040833_ssc12_u0001".
+const PLANET_SCENE = /(?<![0-9A-Za-z])(\d{8}_\d{6}_(?:\d{2}_[0-9a-f]{4}|ssc\d+[a-z]?\d*_u\d{4}))(?![0-9A-Za-z])/;
 function planetSceneId(f: Footprint): string | null {
   if (f.collection === 'planet-opendata') return f.id;
   if (!/\bplanet\b/i.test(f.provider)) return null;
-  const title = f.title.trim();
-  if (PLANET_SCENE.test(title)) return title;
-  const file = /\/cog-(\d{8}_\d{6}_\w+?)_visual\.tif$/.exec(f.cogUrl ?? '')?.[1];
-  return file ?? null;
+  return (PLANET_SCENE.exec(f.title) ?? PLANET_SCENE.exec(f.cogUrl?.split('/').pop() ?? ''))?.[1] ?? null;
 }
 
 export function catalogId(f: Footprint): string | null {
@@ -418,7 +417,12 @@ export function dedupe(list: Footprint[]): { kept: Footprint[]; hidden: Footprin
     // tiles of that scene (up to 17 files around Anguilla), so they all stay.
     const original = group.find((g) => ORIGINALS.has(g.collection));
     if (!original) {
-      kept.push(...group);
+      // Every Planet scene on OAM (26 in December 2026) is in Planet's own
+      // collection too. The copy's footprint is a rectangle, the original's
+      // its real outline, so the copy is often in view when the original
+      // isn't: leave it out then too, or it shows alone, titled with its ID.
+      if (id!.startsWith('planet:')) hidden.push(...group);
+      else kept.push(...group);
       continue;
     }
     const rest = group.filter((g) => g !== original);
