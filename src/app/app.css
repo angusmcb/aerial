@@ -107,6 +107,7 @@ img:not([src]) { content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 /* Search, at the top of the sidebar; results drop down over the list. */
 .intro { margin: 0; padding: 10px 12px 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
 .intro-sign { white-space: nowrap; }
+.intro-sign a { color: inherit; }
 .globe-intro { display: none; }
 .search { position: relative; padding: 10px 12px; border-bottom: 1px solid var(--line); }
 .search-box { position: relative; }
