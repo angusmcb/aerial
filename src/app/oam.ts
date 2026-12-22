@@ -174,11 +174,25 @@ export async function fetchNewest(): Promise<Newest[]> {
   const list = (d.features ?? []).filter((f: any) => f.id && Array.isArray(f.bbox) && f.bbox.length === 4 && f.assets?.visual?.href)
     .map((f: any) => ({ footprint: fromStacItem(f), bbox: stacBbox(f.bbox) }));
   for (const f of d.features ?? []) {
-    const t = f.properties?.notable?.title;
-    if (f.id && typeof t === 'string' && t.trim()) feedTitles.set(`${f.collection ?? 'openaerialmap'}/${f.id}`, t.trim());
+    const collection = f.collection ?? 'openaerialmap';
+    const notable = f.properties?.notable;
+    const t = notable?.title;
+    if (f.id && typeof t === 'string' && t.trim()) feedTitles.set(`${collection}/${f.id}`, t.trim());
+    // Building counts, where the worker knew them (tiles-worker src/counts.ts):
+    // the card's, then each group member's 7th element.
+    const count = (id: unknown, n: unknown) => {
+      if (typeof id === 'string' && (n === null || (typeof n === 'number' && n >= 0))) feedBuildings.set(`${collection}/${id}`, n);
+    };
+    if (notable && 'buildings' in notable) count(f.id, notable.buildings);
+    for (const m of notable?.group?.members ?? []) if (Array.isArray(m) && m.length > 6) count(m[0], m[6]);
   }
   return list;
 }
+
+/** Detected buildings by image (collection/id), as the notable feed gave
+ * them: a count (0: processed, none) or null (not processed yet). Read by
+ * buildings.ts in place of a request per image. */
+export const feedBuildings = new Map<string, number | null>();
 
 // Titles the notable feed gives its hand-picked scenes (tiles-worker
 // src/curated.ts), in place of uploads' own, such as "KBY" or "Maxar

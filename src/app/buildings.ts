@@ -8,7 +8,10 @@
 // browser cache. (This replaced reading the catalogue's 3.6 MB
 // collection.json to find which images have items, then each item.)
 // 404: the image hasn't been processed. No "tiles": processed, no buildings.
-import { EDGE_TILES, type Footprint } from './oam';
+// The notable feed carries the counts of its images, groups included
+// (feedBuildings), so its cards ask nothing; the TileJSON itself is fetched
+// by the map only when an image with buildings is shown.
+import { EDGE_TILES, feedBuildings, type Footprint } from './oam';
 
 export interface Buildings {
   /** TileJSON for the archive's tiles at the edge. */
@@ -24,6 +27,8 @@ export function buildingsFor(f: Footprint): Promise<Buildings | null> {
   let p = cache.get(key);
   if (!p) {
     const tilejson = `${EDGE_TILES}/buildings/${encodeURIComponent(f.collection)}/${encodeURIComponent(f.id)}.json`;
+    const known = feedBuildings.get(key);
+    if (known !== undefined) return Promise.resolve(known ? { tilejson, count: known } : null);
     p = fetch(tilejson)
       .then((r) => {
         if (r.status === 404) return null;
