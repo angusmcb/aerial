@@ -3,6 +3,7 @@ import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { PREVIEW_URL, STAC_URL, TITILER_URL, stacBbox } from '../stac';
+import { sameBox, versions, type Bbox } from './captures';
 
 /** OAM's footprint archive (global-data.pmtiles on S3), as copied into R2 by
  * the edge Worker's cron whenever OAM rebuilds it (tiles-worker src/mirror.ts):
@@ -413,7 +414,53 @@ export function catalogId(f: Footprint): string | null {
  * files can be much smaller downloads.
  */
 const ORIGINALS = new Set(['vantor-opendata', 'planet-opendata']);
-export function dedupe(list: Footprint[]): { kept: Footprint[]; hidden: Footprint[] } {
+export function dedupe(list: Footprint[], extent?: (f: Footprint) => Bbox | undefined): { kept: Footprint[]; hidden: Footprint[] } {
+  const scenes = dedupeScenes(list);
+  return extent ? dedupeUploads(scenes, extent) : scenes;
+}
+
+/**
+ * An OAM image uploaded twice: the same outline (above 0.97 overlap) and
+ * the same capture date or the same file (to the byte); or the same title
+ * but for a version suffix ("U_047_V1", "U_047_V1.1"), whose outlines can
+ * differ a little more (see captures.ts versions). Around Kakuma six flights went up twice, two
+ * of them with the upload date as their capture date; in Zanzibar's 2016-2018
+ * mapping, 136 of 347 squares are there two or three times. One entry each,
+ * the earliest capture date first; the others hang off it as `alsoIn`.
+ * Not merely the same outline and resolution: a site flown again on the
+ * same flight plan has those too.
+ */
+function dedupeUploads(d: { kept: Footprint[]; hidden: Footprint[] }, extent: (f: Footprint) => Bbox | undefined): { kept: Footprint[]; hidden: Footprint[] } {
+  const copies = (a: Footprint, b: Footprint, ba: Bbox, bb: Bbox) =>
+    versions(a, b, ba, bb) ||
+    (sameBox(ba, bb) && (a.date.slice(0, 10) === b.date.slice(0, 10) || (!!a.fileSize && a.fileSize === b.fileSize)));
+  const oam = d.kept.filter((f) => f.collection === 'openaerialmap' && !f.alsoIn && extent(f));
+  const box = new Map(oam.map((f) => [f, extent(f)!]));
+  oam.sort((a, b) => box.get(a)![0] - box.get(b)![0]);
+  const copyOf = new Map<Footprint, Footprint>();
+  for (let x = 0; x < oam.length; x++) {
+    const a = oam[x], ba = box.get(a)!;
+    for (let y = x + 1; y < oam.length; y++) {
+      const b = oam[y], bb = box.get(b)!;
+      if (bb[0] > ba[2]) break;
+      if (copyOf.has(a) || copyOf.has(b) || !copies(a, b, ba, bb)) continue;
+      // The earlier capture date stands: a re-upload often carries its upload date.
+      const [keep, drop] = (b.date && b.date < a.date) || !a.date ? [b, a] : [a, b];
+      copyOf.set(drop, keep);
+    }
+  }
+  if (!copyOf.size) return d;
+  const extra = new Map<Footprint, Footprint[]>();
+  for (const [drop, keep] of copyOf) {
+    let k = keep;
+    while (copyOf.has(k)) k = copyOf.get(k)!;
+    extra.set(k, [...(extra.get(k) ?? []), drop]);
+  }
+  const kept = d.kept.filter((f) => !copyOf.has(f)).map((f) => (extra.has(f) ? { ...f, alsoIn: extra.get(f) } : f));
+  return { kept, hidden: [...d.hidden, ...copyOf.keys()] };
+}
+
+function dedupeScenes(list: Footprint[]): { kept: Footprint[]; hidden: Footprint[] } {
   const groups = new Map<string, Footprint[]>();
   for (const f of list) {
     const id = sceneKey(f);

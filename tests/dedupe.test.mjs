@@ -57,3 +57,35 @@ test('Older Planet uploads without a scene ID stay', () => {
   const beirut = { id: 'g', collection: 'openaerialmap', provider: 'Planet Labs', title: 'Planet - Port Beirut - 20200805T083844Z', cogUrl: 'https://x/5f33.tif' };
   assert.deepEqual(dedupe([beirut]).kept.map((f) => f.id), ['g']);
 });
+
+const upload = (id, o = {}) => ({
+  id, collection: 'openaerialmap', provider: 'HOT ESA HUB', title: id, date: '2022-11-10T10:00:00Z', fileSize: 1000,
+  cogUrl: `https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/${id}/0/${id}.tif`, ...o,
+});
+
+test('an OAM image uploaded twice is listed once, under its earlier capture date', () => {
+  const box = () => [0, 0, 1, 1];
+  const later = upload('b', { date: '2023-08-25T00:00:00Z' }); // the upload date as capture date; same file
+  const { kept, hidden } = dedupe([later, upload('a')], box);
+  assert.deepEqual(kept.map((f) => f.id), ['a']);
+  assert.deepEqual(kept[0].alsoIn.map((f) => f.id), ['b']);
+  assert.deepEqual(hidden.map((f) => f.id), ['b']);
+  // Versions of one grid square.
+  const v = dedupe([upload('U_047_V1', { date: '2016-10-06T00:00:00Z', fileSize: 5 }), upload('U_047_V1.1', { date: '2017-01-22T00:00:00Z' })], box);
+  assert.deepEqual(v.kept.map((f) => f.id), ['U_047_V1']);
+  // Without boxes, nothing to compare.
+  assert.equal(dedupe([later, upload('a')]).kept.length, 2);
+});
+
+test('a site flown again on the same plan is not a copy', () => {
+  const box = () => [0, 0, 1, 1];
+  const list = [upload('Park', { date: '2023-06-09T00:00:00Z', fileSize: 1 }), upload('Park', { id: 'p2', date: '2025-01-18T00:00:00Z', fileSize: 2 })];
+  assert.equal(dedupe(list, box).kept.length, 2);
+  assert.equal(dedupe([upload('a'), upload('b')], (f) => (f.id === 'a' ? [0, 0, 1, 1] : [0.5, 0, 1.5, 1])).kept.length, 2);
+});
+
+test('two versions of one grid square are one image, even with an edge moved', () => {
+  const box = (f) => (f.id === 'U_068_V1' ? [39.1921, -6.0416, 39.2053, -6.0145] : [39.1915, -6.0416, 39.2053, -6.0145]);
+  const { kept } = dedupe([upload('U_068_V1', { date: '2016-09-09T00:00:00Z', fileSize: 1 }), upload('U_068_V1.1', { date: '2016-09-10T00:00:00Z', fileSize: 2 })], box);
+  assert.deepEqual(kept.map((f) => f.id), ['U_068_V1']);
+});

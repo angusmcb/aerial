@@ -12,7 +12,7 @@
 // Registering a search is idempotent: TiTiler names it by a hash of the
 // query, so the same capture always gets the same tile URLs (and cache).
 import { STAC_URL, TITILER_URL, stacBbox } from '../stac';
-import { catalogId } from './captures';
+import { catalogId, isSurvey } from './captures';
 import { tiledOf } from './tiled';
 import { PREVIEW_MIN_ZOOM, tileUrl, type Footprint } from './oam';
 
@@ -34,6 +34,12 @@ export function captureMosaic(scenes: Footprint[], extent: (f: Footprint) => Bbo
   const first = scenes[0];
   const listed = first && tiledOf(first);
   if ((scenes.length < 2 && !listed) || !first || scenes.some((f) => f.collection !== 'openaerialmap' || f.renderParams)) return Promise.resolve(null);
+  // A drone survey's flights are separate orthomosaics, overlapping a lot
+  // and a metre or so apart: each is drawn on its own, its rim cleaned
+  // (edges.ts). One mosaic either drew every white roof twice (the
+  // brightest pixel of each flight, as below) or, taking the first
+  // flight's pixel, its dark rim through the next one (Kakuma).
+  if (!listed && isSurvey(scenes)) return Promise.resolve(null);
   const cat = catalogId(first);
   // The render settings the first tile's own tiles would use (nodata, bands).
   const query = tileUrl(first, nodata).split('?')[1] ?? '';

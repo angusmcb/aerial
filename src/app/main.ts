@@ -1,5 +1,5 @@
 import { imageNavigation } from './navigation';
-import { groupCaptures } from './captures';
+import { groupCaptures, isSurvey, surveyName } from './captures';
 import CountryWorker from './country.worker?worker';
 import { nearbyZoom } from './nearby';
 import { globeZoomForSize } from './zoom';
@@ -200,6 +200,9 @@ function extendExtent(id: string, g: GeoJSON.Geometry): void {
   if (b) extents.set(id, b);
 }
 
+/** An image's box: exact once STAC has it, else from the footprint tiles. */
+const extentOf = (f: Footprint) => items.cachedBbox(f) ?? extents.get(f.id);
+
 function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
   const seen = new Map<string, Footprint>();
   for (const f of features) {
@@ -237,7 +240,7 @@ function setVisible(list: Footprint[]): void {
   // panned along links up with the part of it already selected.
   const inList = new Set(list.map((f) => f.id));
   const away = selectedImages().filter((f) => !inList.has(f.id));
-  const groups = groupCaptures([...list, ...away], (f) => items.cachedBbox(f) ?? extents.get(f.id), (f) => tiledOf(f)?.id);
+  const groups = groupCaptures([...list, ...away], extentOf, (f) => tiledOf(f)?.id);
   state.entries = groups.flatMap((group) => {
     if (group.length > 1) noteMates(group);
     const members = group.filter((f) => inList.has(f.id));
@@ -416,7 +419,7 @@ function refreshFromMap(): void {
   // Selected images join before de-duplicating: the tiles may hold an OAM
   // copy of a scene but not the original (at low zoom, or not yet rebuilt),
   // and the selected original must then stand in for the copy.
-  const { kept, hidden } = dedupe(withSelected(unique));
+  const { kept, hidden } = dedupe(withSelected(unique), extentOf);
   if (finding) {
     // A user interruption must never trigger another automatic move.
     if (kept.length < 2 && state.zoom > 0.01 && Math.abs(state.zoom - targetZoom!) < 0.01) {
@@ -681,7 +684,7 @@ function updateMosaics(): void {
   if (key === mosaicsFor) return;
   mosaicsFor = key;
   const run = ++mosaicRun;
-  const extent = (f: Footprint) => items.cachedBbox(f) ?? extents.get(f.id);
+  const extent = extentOf;
   void Promise.all(
     groups.map(async (g) => {
       const nodata = await items.nodataFor(g[0]!);
@@ -986,12 +989,22 @@ function captureChipsHtml(e: Entry): string {
   const country = countries.get(f.id);
   return [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
-    tiled ? '' : `<span class="chip scenes" title="Delivered as ${e.members.length} scenes from one satellite pass, shown together">${e.members.length} scenes</span>`,
+    tiled ? '' : isSurvey(e.members)
+      ? `<span class="chip scenes" title="${e.members.length} images of one drone survey${surveyDates(e.members)}, shown together">${e.members.length} images</span>`
+      : `<span class="chip scenes" title="Delivered as ${e.members.length} scenes from one satellite pass, shown together">${e.members.length} scenes</span>`,
     area ? `<span class="chip" title="${area.measured ? 'Area covered by the image' : 'Area of the bounding boxes: the image covers no more than this'}">${fmtArea(area.m2)}</span>` : '',
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the first scene's centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
     buildings ? `<span class="chip buildings" title="${buildings.toLocaleString()} detected buildings">${buildingCountLabel(buildings)}</span>` : '',
   ].join('');
+}
+
+/** A survey's capture dates, if more than one day: ", 7-24 Nov 2022". */
+function surveyDates(members: Footprint[]): string {
+  const days = members.map((f) => f.date.slice(0, 10)).filter(Boolean).sort();
+  if (!days.length || days[0] === days[days.length - 1]) return '';
+  const fmt = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return `, captured ${fmt(days[0])} to ${fmt(days[days.length - 1])}`;
 }
 
 /** Redraw one image's chips in place, and its capture's. */
@@ -1037,7 +1050,8 @@ function renderFilters(): void {
 /** A card's title: on the worldwide list without "(pre-event)" or
  * "(post-event)", which matter where an event's scenes are side by side. */
 function cardTitle(f: Footprint): string {
-  const t = displayTitle(f);
+  const e = entryOf.get(f.id);
+  const t = (e && isCapture(e) && e.members[0] === f && isSurvey(e.members) && surveyName(e.members)) || displayTitle(f);
   return listIsNewest ? t.replace(/\s*\((?:pre|post)[- ]event\)\s*$/i, '') : t;
 }
 
@@ -1195,6 +1209,10 @@ function showCountry(id: string, name: string): void {
 items.onBbox((f) => {
   updateCountry(f);
   updateChips(f); // the bounding-box area, until the mask is in
+  // Grouping goes by whether boxes touch: an exact box can join images the
+  // footprint tiles' partial outlines left apart (Zanzibar's grid came out
+  // as three surveys), and can show two uploads to be one (dedupe).
+  if (f.collection === 'openaerialmap' && entryOf.has(f.id)) scheduleRefresh();
 });
 
 /** The chips each cached card was drawn with: redrawn when they would differ
@@ -1762,7 +1780,7 @@ view.ready.then(async () => {
     // A footprint counts if its pixels reach the point (once its mask is
     // known), or if it is a dot within a few pixels.
     const nearIds = new Set(near.map((f) => String(f.properties._id)));
-    let here = sortFootprints(dedupe(uniqueFootprints([...exact, ...near])).kept);
+    let here = sortFootprints(dedupe(uniqueFootprints([...exact, ...near]), extentOf).kept);
     // (A source outline is already exact: the point is inside it.)
     here = here.filter((f) => nearIds.has(f.id) || hasOutline(f) || items.hasPixelsAt(f, e.lngLat.lng, e.lngLat.lat) !== false);
     const picked = [...state.selection.keys()].reverse().flatMap((id) => here.filter((f) => f.id === id));
