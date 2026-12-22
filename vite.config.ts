@@ -155,22 +155,24 @@ function basemapStyle(): Plugin {
           template.replace('{z}', String(z)).replace('{x}', String(x)).replace('{y}', String(y));
         // Cover the default globe and the first zoom-in. Higher zooms
         // continue to use the same OpenFreeMap version.
-        const urls = [];
+        const urls: [string, number][] = [];
         for (let z = 0; z <= 3; z++) {
           for (let x = 0; x < 2 ** z; x++) {
             for (let y = 0; y < 2 ** z; y++) {
-              urls.push(tileUrl(z, x, y));
+              urls.push([tileUrl(z, x, y), z]);
             }
           }
         }
         const emitted = new Set<string>();
         for (let i = 0; i < urls.length; i += 6) {
-          await Promise.all(urls.slice(i, i + 6).map(async (url) => {
+          await Promise.all(urls.slice(i, i + 6).map(async ([url, z]) => {
             try {
               const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);
               const bytes = new Uint8Array(await response.arrayBuffer());
-              const compact = gzipSync(compactBasemapTile(bytes, styleText));
+              // Also drops what Positron never draws at this zoom (most of these
+              // tiles' bytes are state and province labels it shows from z5).
+              const compact = gzipSync(compactBasemapTile(bytes, styleText, z));
               const hash = createHash('sha256').update(compact).digest('hex').slice(0, 20);
               // Serve the gzip stream as an opaque asset, so static hosts
               // don't assign a Content-Encoding and decompress it for us.
