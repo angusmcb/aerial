@@ -3,7 +3,7 @@
 // DigitalGlobe's 2017 hurricane captures come as 9-85 tiles, sometimes
 // across several uploads.
 //
-// A capture listed in tiled-captures.json (tiled.ts) is exactly its tiles.
+// A capture listed in public/tiled/captures.json (tiled.ts) is exactly its tiles.
 // Otherwise, with a catalog ID in the title (captures.ts catalogId) the mosaic is every
 // OAM item with that ID at the capture's resolution (STAC search), so the
 // whole capture shows however little of it has been in view. Otherwise it

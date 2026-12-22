@@ -1,4 +1,4 @@
-"""Build src/app/tiled-captures.json: older satellite captures uploaded to OAM
+"""Build public/tiled/captures.json: older satellite captures uploaded to OAM
 cut into tiles (DigitalGlobe's open data, 2011-2019), each listed so the
 viewer shows it as one image: one card, one outline, one mosaic.
 
@@ -27,7 +27,7 @@ from PIL import Image
 
 STAC = 'https://api.imagery.hotosm.org/stac'
 PREVIEW = 'https://edge.angusmcb.com/titiler'
-OUT = Path('src/app/tiled-captures.json')
+OUT = Path('public/tiled/captures.json')
 NAMES = Path('scripts/tiled-captures-names.json')
 EXCLUDE = Path('scripts/tiled-captures-exclude.json')  # {capture id: why}: hidden in the viewer
 THUMBS = Path('public/tiled')  # one picture per capture, for its card

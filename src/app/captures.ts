@@ -108,7 +108,7 @@ export function groupCaptures<T extends CaptureScene>(
 ): T[][] {
   const byKey = new Map<string, T[]>();
   for (const f of list) {
-    // A capture listed in tiled-captures.json (tiled.ts): exactly its tiles.
+    // A capture listed in public/tiled/captures.json (tiled.ts): exactly its tiles.
     const id = listed?.(f);
     const k = id ? `listed|${id}` : captureKey(f);
     if (!k) continue;
