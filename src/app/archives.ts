@@ -1,12 +1,14 @@
-// Detected buildings drawn straight from their PMTiles archives at
-// buildings.angusmcb.com (an R2 bucket's public domain: range requests,
-// CORS, archives cached for good under versioned URLs), not through the
-// edge Worker's z/x/y tiles, which cost a Worker request per tile.
+// PMTiles archives drawn by the map straight from their files, not through
+// the edge Worker's z/x/y tiles (a Worker request per tile): each image's
+// detected buildings, and OAM's footprints (copied into R2 by the Worker's
+// cron, tiles-worker src/mirror.ts). Both sit at buildings.angusmcb.com, an
+// R2 bucket's public domain: range requests over HTTP/2, CORS.
 //
-// MapLibre asks for `buildings://<archive URL>` (a TileJSON made from the
-// archive's header and metadata) and `buildings://<archive URL>/{z}/{x}/{y}`.
-// Each archive's first read starts as soon as the image is likely to be
-// shown (hovered or picked; see prepare): its first 16 KiB, which hold the
+// MapLibre asks for `archive://<archive URL>` (a TileJSON made from the
+// archive's header and metadata) and `archive://<archive URL>/{z}/{x}/{y}`.
+// Each archive's first read starts as soon as it is likely to be needed
+// (a buildings archive when its image is hovered or picked, see prepare; the
+// footprints from the page's inline script, see useEarlyReads): its first 16 KiB, which hold the
 // header, the root directory, the metadata and, in a small archive, its
 // first tiles, then (when the header says there are any, up to LEAVES) the
 // leaf directories in one more read. PMTiles is handed those reads in place
@@ -16,7 +18,7 @@ import { addProtocol } from 'maplibre-gl';
 import { bytesToHeader, PMTiles, type Header } from 'pmtiles';
 import { PrefetchedSource, type EarlyRead, type PendingRead } from './earlyreads';
 
-const SCHEME = 'buildings://';
+const SCHEME = 'archive://';
 /** The first read: PMTiles' own size for it. */
 const FIRST = 16384;
 /** Leaf directories up to this size are read whole, right after the header
@@ -52,6 +54,16 @@ interface Archive {
 }
 const archives = new Map<string, Archive>();
 
+/** Reads of an archive already started elsewhere (the page's inline script
+ * reads the footprint archive's first bytes before the app has loaded):
+ * used in place of the archive's own first reads. Before its first use. */
+export function useEarlyReads(url: string, reads: PendingRead[]): void {
+  if (archives.has(url) || !reads.length) return;
+  const first = reads.find((r) => r.offset === 0);
+  const header = (first?.read ?? Promise.resolve(undefined)).then((r) => (r && r.data.byteLength >= 127 ? bytesToHeader(r.data, r.etag) : undefined), () => undefined);
+  archives.set(url, { pmtiles: new PMTiles(new PrefetchedSource(url, reads)), header });
+}
+
 /** The archive's reader, its first reads started (once per archive). */
 function archive(url: string): Archive {
   let a = archives.get(url);
@@ -82,8 +94,10 @@ export function prepare(url: string): void {
   archive(url);
 }
 
-/** The source URL MapLibre is given for an archive. */
+/** The source URL MapLibre is given for an archive (its TileJSON). */
 export const sourceUrl = (url: string) => SCHEME + url;
+/** The archive's tile URL template, for a source given its zooms directly. */
+export const tileUrl = (url: string) => `${SCHEME}${url}/{z}/{x}/{y}`;
 
 /** Tiles fetched ahead of MapLibre (warm), each handed over once. */
 const warmed = new Map<string, Promise<ArrayBuffer | undefined>>();
@@ -110,7 +124,7 @@ export async function extent(url: string): Promise<{ minzoom: number; maxzoom: n
   return h && { minzoom: h.minZoom, maxzoom: h.maxZoom, bounds: [h.minLon, h.minLat, h.maxLon, h.maxLat] };
 }
 
-addProtocol('buildings', async ({ url }, abort) => {
+addProtocol('archive', async ({ url }, abort) => {
   const path = url.slice(SCHEME.length);
   const m = /^(.+\.pmtiles)\/(\d+)\/(\d+)\/(\d+)$/.exec(path);
   if (m) {
@@ -128,7 +142,7 @@ addProtocol('buildings', async ({ url }, abort) => {
   return {
     data: {
       tilejson: '3.0.0',
-      tiles: [`${SCHEME}${path}/{z}/{x}/{y}`],
+      tiles: [tileUrl(path)],
       minzoom: h.minZoom,
       maxzoom: h.maxZoom,
       bounds: [h.minLon, h.minLat, h.maxLon, h.maxLat],

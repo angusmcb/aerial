@@ -4,12 +4,13 @@ import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { PREVIEW_URL, STAC_URL, TITILER_URL, stacBbox } from '../stac';
 
-export const FOOTPRINTS_PMTILES = 'https://s3.amazonaws.com/oin-hotosm-prod/global-data.pmtiles';
+/** OAM's footprint archive (global-data.pmtiles on S3), as copied into R2 by
+ * the edge Worker's cron whenever OAM rebuilds it (tiles-worker src/mirror.ts):
+ * read by the map (archives.ts) and the search index from there. Archive z0-13. */
+export const FOOTPRINTS_PMTILES = 'https://buildings.angusmcb.com/footprints/global-data.pmtiles';
+export const FOOTPRINT_MAX_ZOOM = 13;
 /** Edge tiles (tiles-worker): z/x/y tiles from PMTiles archives, cached by Cloudflare. */
 export const EDGE_TILES = 'https://edge.angusmcb.com/tiles';
-/** The footprint archive's tiles, as served from the edge (archive z0-13). */
-export const FOOTPRINT_TILES = `${EDGE_TILES}/oam-footprints/{z}/{x}/{y}.mvt`;
-export const FOOTPRINT_MAX_ZOOM = 13;
 export const FOOTPRINT_LAYER = 'globalcoverage';
 /** Full-resolution TiTiler tiles start here; below it the 512 px placeholder stands in. */
 export const PREVIEW_MIN_ZOOM = 10;

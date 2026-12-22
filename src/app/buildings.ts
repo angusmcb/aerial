@@ -4,12 +4,12 @@
 // R2 bucket's public domain, so no Worker request is made). The item names
 // its latest version's archive (assets.pmtiles) and its "buildings:count":
 // 404: the image hasn't been processed; a count of 0 and no archive:
-// processed, no buildings. The map draws the archive through buildingtiles.ts.
+// processed, no buildings. The map draws the archive through archives.ts.
 //
 // The notable feed carries the counts of its images, groups included
 // (feedBuildings), so its cards ask nothing; the item is read when an image
 // is hovered or shown, for its archive, and for cards off the feed.
-import { prepare } from './buildingtiles';
+import { prepare } from './archives';
 import { feedBuildings, type Footprint } from './oam';
 
 export const BUILDINGS_STAC = 'https://buildings.angusmcb.com/stac';

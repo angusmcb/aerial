@@ -1,7 +1,8 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the selected images (each a 512 px placeholder, then TiTiler tiles).
 import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
-import { extent as buildingExtent, sourceUrl as buildingSourceUrl, warm as warmBuildingTiles } from './buildingtiles';
+import { extent as buildingExtent, sourceUrl as archiveSourceUrl, tileUrl as archiveTileUrl, useEarlyReads, warm as warmBuildingTiles } from './archives';
+import { pageReads } from './earlyreads';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
@@ -15,7 +16,7 @@ import { titilerFetch } from '../stac';
 import {
   FOOTPRINT_LAYER,
   FOOTPRINT_MAX_ZOOM,
-  FOOTPRINT_TILES,
+  FOOTPRINTS_PMTILES,
   PREVIEW_MIN_ZOOM,
   footprintFilter,
   nativeZoom,
@@ -394,12 +395,14 @@ export function createMapView(container: string, start: { center: [number, numbe
   // has finished drawing, which held the footprints back by a second.
   const ready = new Promise<void>((resolve) =>
     map.once('style.load', () => {
+      // Read from the archive's copy in R2 (archives.ts), beginning with the
+      // bytes the page's inline script has already asked for.
+      useEarlyReads(FOOTPRINTS_PMTILES, pageReads());
       map.addSource('footprints', {
         type: 'vector',
-        // Straight to the tile URL (no TileJSON request first). From the
-        // edge Worker: one HTTP/2 connection and Cloudflare's cache, rather
-        // than range reads of the archive on S3 (HTTP/1.1, six connections).
-        tiles: [FOOTPRINT_TILES],
+        // Straight to the tiles, with the archive's zooms given here (no
+        // TileJSON to wait for).
+        tiles: [archiveTileUrl(FOOTPRINTS_PMTILES)],
         minzoom: 0,
         maxzoom: FOOTPRINT_MAX_ZOOM,
         attribution: 'Footprints: <a href="https://openaerialmap.org" target="_blank" rel="noopener">OpenAerialMap</a>',
@@ -625,9 +628,9 @@ export function createMapView(container: string, start: { center: [number, numbe
     const [coverage, fill, line] = buildingLayers(id);
     buildings.set(imageId, { url: archive, source: id });
     const layout = { visibility: buildingsVisible ? 'visible' : 'none' } as const;
-    // Read from the PMTiles archive itself (buildingtiles.ts). Its TileJSON
+    // Read from the PMTiles archive itself (archives.ts). Its TileJSON
     // gives the archive's own zooms; MapLibre overzooms past its last.
-    map.addSource(id, { type: 'vector', url: buildingSourceUrl(archive) });
+    map.addSource(id, { type: 'vector', url: archiveSourceUrl(archive) });
     const source = map.getSource<VectorTileSource>(id)!;
     // Older archives only contain building outlines. Reuse the metadata
     // MapLibre fetched to add the overview layer where it is available.
