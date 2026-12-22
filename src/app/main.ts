@@ -30,7 +30,11 @@ import {
   type Footprint,
   type GroupMember,
   matchesFilters,
+  nativeZoom,
+  giveTitle,
 } from './oam';
+import { captureMosaic } from './mosaic';
+import { excludedIds, isExcluded, tiledOf, tiledReady } from './tiled';
 import * as items from './items';
 import { createSearch } from './search';
 import { createSheet } from './sheet';
@@ -144,7 +148,14 @@ const state: State = {
  */
 function writeUrl(mode: 'push' | 'replace' = 'replace'): void {
   const p = new URLSearchParams();
-  for (const { f } of state.selection.values()) p.append('item', `${f.collection}/${f.id}`);
+  // A listed tiled capture by its first selected tile: the link opens it whole.
+  const linked = new Set<string>();
+  for (const { f } of state.selection.values()) {
+    const t = tiledOf(f);
+    if (t && linked.has(t.id)) continue;
+    if (t) linked.add(t.id);
+    p.append('item', `${f.collection}/${f.id}`);
+  }
   const f = state.filters;
   if (f.source) p.set('source', f.source);
   if (f.platform) p.set('platform', f.platform);
@@ -163,6 +174,14 @@ const view = createMapView('map', {
   zoom: state.zoom,
 });
 const map = view.map;
+// Older captures cut into tiles: one image each, with its own name and
+// outline (tiled.ts). The list regroups once they are known.
+void tiledReady.then(async (list) => {
+  for (const c of list) for (const id of c.members) giveTitle('openaerialmap', id, c.name);
+  await view.ready;
+  view.setTiled(list, excludedIds());
+  if (list.length) scheduleRefresh();
+});
 void view.ready.then(() => addTerrain(map, $<HTMLButtonElement>('#terrain-toggle')));
 
 /** Each footprint's extent so far, from the pieces of it the tiles hold
@@ -185,7 +204,11 @@ function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
   const seen = new Map<string, Footprint>();
   for (const f of features) {
     const id = String(f.properties._id);
-    if (!seen.has(id)) seen.set(id, fromTileProps(f.properties));
+    if (!seen.has(id)) {
+      const fp = fromTileProps(f.properties);
+      if (isExcluded(fp)) continue; // hidden on purpose (tiled.ts)
+      seen.set(id, fp);
+    }
     if (f.properties.collection !== 'planet-opendata') extendExtent(id, f.geometry);
   }
   return [...seen.values()];
@@ -194,7 +217,7 @@ function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
 // ---------- captures ----------
 const entryOf = new Map<string, Entry>(); // image id -> its row
 const entryById = new Map<string, Entry>();
-const isCapture = (e: Entry) => e.members.length > 1;
+const isCapture = (e: Entry) => e.id.startsWith('capture:');
 /** Every scene seen in a capture with each image, across views: a capture
  * partly off screen is still taken out of the selection whole. */
 const mates = new Map<string, Set<string>>();
@@ -214,16 +237,20 @@ function setVisible(list: Footprint[]): void {
   // panned along links up with the part of it already selected.
   const inList = new Set(list.map((f) => f.id));
   const away = selectedImages().filter((f) => !inList.has(f.id));
-  const groups = groupCaptures([...list, ...away], (f) => items.cachedBbox(f) ?? extents.get(f.id));
+  const groups = groupCaptures([...list, ...away], (f) => items.cachedBbox(f) ?? extents.get(f.id), (f) => tiledOf(f)?.id);
   state.entries = groups.flatMap((group) => {
     if (group.length > 1) noteMates(group);
     const members = group.filter((f) => inList.has(f.id));
     if (!members.length) return [];
-    const e: Entry = { id: members.length > 1 ? `capture:${members[0].id}` : members[0].id, members };
+    // A listed tiled capture is a capture card even with one tile in view.
+    const capture = members.length > 1 || !!tiledOf(members[0]);
+    const e: Entry = { id: capture ? `capture:${members[0].id}` : members[0].id, members };
     for (const f of members) entryOf.set(f.id, e);
     entryById.set(e.id, e);
     return [e];
   });
+  // Captures can only be known now (a link selects its scenes first).
+  if (state.selection.size) updateMosaics();
 }
 /**
  * A capture is one image: selecting any of its scenes selects all those in
@@ -635,6 +662,7 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   writeUrl(opts.history ?? (changed ? 'push' : 'replace'));
   if (!fs.length) scheduleRefresh(); // drops images only the selection kept in the list
   renderSidebar(); // the cards are marked at once; the images follow
+  updateMosaics();
   if (!fs.length) return;
   // Opening a link with the bboxes known: there before the previews load.
   if (openingLink && opts.zoom && selectionBbox()) zoomToSelected();
@@ -642,6 +670,29 @@ async function setSelection(fs: Footprint[], opts: { zoom?: boolean; history?: '
   await Promise.all(fresh.map((s) => load(s, { zoom: !!opts.zoom && one })));
   // Already selected, or several at once: go there now.
   if (opts.zoom && (!one || !fresh.length) && state.selection.size) zoomToSelected();
+}
+
+/** Selected captures of several OAM tiles as one mosaic each (mosaic.ts). */
+let mosaicRun = 0;
+let mosaicsFor = '';
+function updateMosaics(): void {
+  const groups = picks(selectedImages()).map((g) => captureOf(g[0]!)).filter((g) => g.length > 1 || !!tiledOf(g[0]!));
+  const key = groups.map((g) => g.map((f) => f.id).join(',')).join('|');
+  if (key === mosaicsFor) return;
+  mosaicsFor = key;
+  const run = ++mosaicRun;
+  const extent = (f: Footprint) => items.cachedBbox(f) ?? extents.get(f.id);
+  void Promise.all(
+    groups.map(async (g) => {
+      const nodata = await items.nodataFor(g[0]!);
+      const m = await captureMosaic(g, extent, nodata);
+      if (!m) return null;
+      const lat = (m.bounds[1] + m.bounds[3]) / 2;
+      return { tiles: m.tiles, bounds: m.bounds, minzoom: m.minzoom, maxzoom: nativeZoom(g[0]!.gsd, lat), members: [...new Set([...m.ids, ...g.map((f) => f.id)])] };
+    }),
+  ).then((list) => {
+    if (run === mosaicRun) view.setMosaics(list.filter((m) => !!m));
+  });
 }
 
 /** The rest of a notable group the filters pass, added to the selection
@@ -811,7 +862,7 @@ const buildingCountLabel = (count: number) => `${abbreviate(count)} ${count === 
  * "mask", recent uploads) or the tiles' shape does; older uploads publish
  * only a bounding box. */
 function hasOutline(f: Footprint): boolean {
-  return f.collection !== 'openaerialmap' || items.hasSourceOutline(f) || view.hasOutline(f.id);
+  return f.collection !== 'openaerialmap' || !!tiledOf(f) || items.hasSourceOutline(f) || view.hasOutline(f.id);
 }
 
 /** The image's area: inside the source's outline where it gives one, else
@@ -922,14 +973,19 @@ function showBuildingCount(f: Footprint, buildings: Buildings | null): void {
  * area and buildings (once known for all of them). */
 function captureChipsHtml(e: Entry): string {
   const f = e.members[0];
+  // A listed tiled capture is one image: its area is the whole capture's,
+  // inside its outline, and its tiles go uncounted.
+  const tiled = tiledOf(f);
   const areas = e.members.map(areaOf);
-  const area = areas.every(Boolean) ? { m2: areas.reduce((n, a) => n + a!.m2, 0), measured: areas.every((a) => a!.measured) } : undefined;
+  const area = tiled
+    ? { m2: tiled.area, measured: true }
+    : areas.every(Boolean) ? { m2: areas.reduce((n, a) => n + a!.m2, 0), measured: areas.every((a) => a!.measured) } : undefined;
   const counts = e.members.map((m) => buildingCounts.get(`${m.collection}/${m.id}`));
   const buildings = counts.every((n) => n !== undefined) ? counts.reduce((n, c) => n! + c!, 0) : undefined;
   const country = countries.get(f.id);
   return [
     `<span class="chip gsd">${fmtGsd(f.gsd)}</span>`,
-    `<span class="chip scenes" title="Delivered as ${e.members.length} scenes from one satellite pass, shown together">${e.members.length} scenes</span>`,
+    tiled ? '' : `<span class="chip scenes" title="Delivered as ${e.members.length} scenes from one satellite pass, shown together">${e.members.length} scenes</span>`,
     area ? `<span class="chip" title="${area.measured ? 'Area covered by the image' : 'Area of the bounding boxes: the image covers no more than this'}">${fmtArea(area.m2)}</span>` : '',
     `<span class="chip">${platformLabel(f.platform)}</span>`,
     country ? `<span class="chip country" title="${esc(country)}: approximate country at the first scene's centre, including nearby coastal waters">${esc(shortCountry(country))}</span>` : '',
@@ -997,7 +1053,10 @@ const CARD_INFO = `<button type="button" class="card-info" tabindex="-1" aria-la
 
 function captureCard(e: Entry): string {
   const f = e.members[0];
-  const thumb = `<img data-clean-src="${esc(items.cardThumbUrl(f))}" alt="" decoding="async" />`;
+  // A listed tiled capture's picture is all of it, made with the list.
+  const tiled = tiledOf(f);
+  const src = tiled?.picture ? new URL(`tiled/${tiled.id}.webp`, document.baseURI).href : items.cardThumbUrl(f);
+  const thumb = `<img data-clean-src="${esc(src)}" alt="" decoding="async" />`;
   return `<li class="card capture" data-id="${esc(e.id)}" tabindex="0">
     ${thumb}
     <div class="meta">

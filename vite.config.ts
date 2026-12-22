@@ -266,7 +266,8 @@ if((p.get("item")||"").includes("/")){preconnect("${new URL(TITILER_URL).origin}
 /**
  * Puts the built script and stylesheet into index.html itself, so the page
  * arrives as one response (gzipped by the host) with nothing further to
- * fetch before the app starts. The country worker loads separately.
+ * fetch before the app starts. The country worker and the list of tiled
+ * captures load separately.
  */
 function inlineIntoHtml(): Plugin {
   return {
@@ -304,7 +305,9 @@ function inlineIntoHtml(): Plugin {
       const out = `${page.slice(0, end)}${scripts.join('')}\n  ${page.slice(end)}`;
       if (/(src|href)="\.\/assets\//.test(out)) throw new Error('inline: index.html still references assets/');
       const left = Object.keys(bundle).filter((k) => k !== 'index.html'
-        && !/^country\.worker-[\w-]+\.js$/.test(k) && !COMPACT_BASEMAP_ASSET.test(k));
+        && !/^country\.worker-[\w-]+\.js$/.test(k) && !COMPACT_BASEMAP_ASSET.test(k)
+        // The list of tiled captures (src/app/tiled.ts) loads after the map, on its own.
+        && !/^tiled-captures-[\w-]+\.js$/.test(k));
       if (left.length) throw new Error(`inline: not inlined: ${left.join(', ')}`);
       html.source = out;
     },

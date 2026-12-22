@@ -20,7 +20,10 @@
 //   COG's folder), title, capture date and sensor, the same resolution (to
 //   2%), and touching. An upload can also hold unrelated images, or one
 //   image at two resolutions, which those keep apart. Tiles that all share
-//   one outline are copies, not tiles, and stay apart.
+//   one outline are copies, not tiles, and stay apart. Where the title has
+//   a DigitalGlobe/Maxar catalog ID (16 hex characters, 1030010056892D00),
+//   that alone names the capture, across uploads, titles and dates: 29 of
+//   the 731 IDs in OAM's STAC came as 2-7 uploads, one card each before.
 
 export type Bbox = [number, number, number, number];
 
@@ -49,6 +52,12 @@ export function planetSatellite(id: string): string | null {
   return s ? s.replace(/d\d+$/, '') : null;
 }
 
+/** A DigitalGlobe/Maxar catalog ID in an OAM title, e.g. 105001000BB89B00. */
+export function catalogId(f: { collection: string; title?: string }): string | null {
+  if (f.collection !== 'openaerialmap' || !f.title) return null;
+  return /(?<![0-9A-Za-z])(10[1-6]0[0-9A-F]{12}|104A[0-9A-F]{12}|B[0-9A-F]{15})(?![0-9A-Za-z])/.exec(f.title)?.[1] ?? null;
+}
+
 /** What a scene must share with others to be in their capture; null: alone. */
 function captureKey(f: CaptureScene): string | null {
   const folder = f.cogUrl?.replace(/\/[^/]*$/, '') ?? '';
@@ -58,6 +67,8 @@ function captureKey(f: CaptureScene): string | null {
     return sat && folder ? `planet|${sat}|${folder.replace(/\/items\/[^/]+$/, '')}` : null;
   }
   if (f.collection === 'vantor-opendata') return f.sensor && folder ? `vantor|${f.sensor}|${folder}` : null;
+  const cat = catalogId(f);
+  if (cat) return `oam|${cat}`;
   // .../<upload>/0/<file>.tif
   return folder && f.title ? `oam|${folder}|${f.title}|${f.date}|${f.sensor}` : null;
 }
@@ -85,14 +96,21 @@ function oamTiles<T extends CaptureScene>(run: T[], extent: (f: T) => Bbox | und
 }
 
 /**
- * The scenes in `list` grouped by capture: one array per capture, its scenes
+ * The scenes in `list` grouped by capture (`listed`: the capture a scene is
+ * listed in, if any, which overrides the rules above): one array per capture, its scenes
  * in time order, and a scene with no others as an array of one. Groups come
  * in the order their first scene has in `list`.
  */
-export function groupCaptures<T extends CaptureScene>(list: T[], extent: (f: T) => Bbox | undefined): T[][] {
+export function groupCaptures<T extends CaptureScene>(
+  list: T[],
+  extent: (f: T) => Bbox | undefined,
+  listed?: (f: T) => string | undefined,
+): T[][] {
   const byKey = new Map<string, T[]>();
   for (const f of list) {
-    const k = captureKey(f);
+    // A capture listed in tiled-captures.json (tiled.ts): exactly its tiles.
+    const id = listed?.(f);
+    const k = id ? `listed|${id}` : captureKey(f);
     if (!k) continue;
     let run = byKey.get(k);
     if (!run) byKey.set(k, (run = []));
@@ -101,6 +119,10 @@ export function groupCaptures<T extends CaptureScene>(list: T[], extent: (f: T) 
   const groupOf = new Map<T, T[]>();
   for (const [k, run] of byKey) {
     if (run.length < 2) continue;
+    if (k.startsWith('listed|')) {
+      for (const f of run) groupOf.set(f, run);
+      continue;
+    }
     if (k.startsWith('oam|')) {
       for (const g of oamTiles(run, extent)) for (const f of g) groupOf.set(f, g);
       continue;

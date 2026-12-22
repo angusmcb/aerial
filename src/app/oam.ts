@@ -186,6 +186,10 @@ export async function fetchNewest(): Promise<Newest[]> {
 // details and search all show it whichever copy of the image they hold. The
 // upload's own title stays the footprint's, for search and the tooltip.
 const feedTitles = new Map<string, string>();
+/** A title given to an image elsewhere (tiled.ts's names), as the feed's are. */
+export function giveTitle(collection: string, id: string, title: string): void {
+  feedTitles.set(`${collection}/${id}`, title);
+}
 
 // Contrast stretch for files that aren't 8-bit (some DigitalGlobe uploads
 // are 16-bit, values up to 4095): TiTiler renders them almost black without

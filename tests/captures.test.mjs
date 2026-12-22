@@ -4,7 +4,7 @@ import { createServer } from 'vite';
 
 const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true } });
 after(() => server.close());
-const { groupCaptures, planetSatellite } = await server.ssrLoadModule('/src/app/captures.ts');
+const { groupCaptures, planetSatellite, catalogId } = await server.ssrLoadModule('/src/app/captures.ts');
 
 const planet = (id, date, folder = 'maldives/post-event/pelican-2026-12-14') => ({
   id, collection: 'planet-opendata', sensor: 'pelican', date,
@@ -59,6 +59,23 @@ test('Vantor strips from one pass group only where they touch', () => {
   assert.deepEqual(ids(groupCaptures(list, (f) => box[f.id])), [['A', 'B'], ['C'], ['D']]);
 });
 
+test('OAM tiles with one catalog ID join across uploads, titles and dates', () => {
+  const next = (f) => [f.id === 'a' ? 0 : 1, 0, f.id === 'a' ? 1 : 2, 1];
+  const list = [oam('a'), oam('b', { upload: '59b5', title: 'DG 1020010066549D00 South', date: '2017-09-10T00:00:00Z' })];
+  assert.equal(groupCaptures(list, next).length, 1);
+  assert.equal(groupCaptures([oam('a'), oam('b', { title: '1030010056892D00' })], next).length, 2);
+  assert.equal(catalogId({ collection: 'openaerialmap', title: 'Maxar 1040010051B60600 Belize' }), '1040010051B60600');
+  assert.equal(catalogId({ collection: 'openaerialmap', title: 'Vantor LG03 Image B130001101BF9600' }), 'B130001101BF9600');
+  assert.equal(catalogId({ collection: 'openaerialmap', title: 'Hurricane Irma' }), null);
+});
+
+test('listed captures group exactly as listed, whatever the rules say', () => {
+  const far = () => [0, 0, 1, 1];
+  const listed = (f) => ({ a: 'X', c: 'X', b: 'Y' })[f.id];
+  const list = [oam('a'), oam('b'), oam('c', { upload: '59b5', title: 'R1C2' }), oam('d')];
+  assert.deepEqual(ids(groupCaptures(list, far, listed)), [['a', 'c'], ['b'], ['d']]);
+});
+
 const oam = (id, o = {}) => ({
   id, collection: 'openaerialmap', sensor: 'WorldView-2', date: '2017-09-09T00:00:00Z', title: '1020010066549D00', gsd: 0.49,
   ...o, cogUrl: `https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/${o.upload ?? '59b4'}/0/${id}.tif`,
@@ -73,9 +90,10 @@ test('OAM tiles of one upload group where they touch, at one resolution', () => 
 test('OAM images stay apart across uploads, titles or dates, and copies of one outline', () => {
   const box = () => [0, 0, 1, 1];
   const next = (f) => [f.id === 'a' ? 0 : 1, 0, f.id === 'a' ? 1 : 2, 1];
-  assert.equal(groupCaptures([oam('a'), oam('b', { upload: '59b5' })], next).length, 2);
-  assert.equal(groupCaptures([oam('a'), oam('b', { title: 'other' })], next).length, 2);
-  assert.equal(groupCaptures([oam('a'), oam('b', { date: '2017-09-10T00:00:00Z' })], next).length, 2);
+  const plain = (id, o = {}) => oam(id, { title: 'Hurricane Irma', ...o });
+  assert.equal(groupCaptures([plain('a'), plain('b', { upload: '59b5' })], next).length, 2);
+  assert.equal(groupCaptures([plain('a'), plain('b', { title: 'other' })], next).length, 2);
+  assert.equal(groupCaptures([plain('a'), plain('b', { date: '2017-09-10T00:00:00Z' })], next).length, 2);
   assert.equal(groupCaptures([oam('a'), oam('b')], box).length, 2);
   assert.equal(groupCaptures([oam('a'), oam('b')], next).length, 1);
 });

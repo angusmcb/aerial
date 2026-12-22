@@ -9,6 +9,7 @@ import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
 import basemapStyle, { compactTiles } from 'virtual:basemap-style';
 import { cleaned } from './edges';
+import { tiledOf, type TiledCapture } from './tiled';
 import { titilerFetch } from '../stac';
 import {
   FOOTPRINT_LAYER,
@@ -83,6 +84,11 @@ export interface MapView {
   /** Detected buildings over a selected image (a TileJSON URL), or none. */
   setBuildings(imageId: string, tilejson: string | null): void;
   setBuildingsVisible(visible: boolean): void;
+  /** Captures drawn as one mosaic from its minzoom in, their own tiles
+   * only below it (mosaic.ts); replaces the previous list. */
+  setMosaics(list: Array<{ tiles: string; bounds: Bbox; minzoom: number; maxzoom: number; members: string[] }>): void;
+  /** Listed tiled captures (tiled.ts): one outline each, in place of their tiles' boxes. */
+  setTiled(list: TiledCapture[], excluded: string[]): void;
 }
 
 // The regular weight, drawn from the system font when the build inlined the
@@ -353,6 +359,15 @@ export function createMapView(container: string, start: { center: [number, numbe
   interface Shown { f: Footprint; source: string; thumb: string | null; covered: boolean; outgoing?: Shown }
   const shown = new Map<string, Shown>();
   let seq = 0;
+  /** Selected captures drawn as one mosaic, by tile URL. */
+  interface MosaicShown { source: string; members: Set<string>; minzoom: number }
+  const mosaics = new Map<string, MosaicShown>();
+  const mosaicOf = (id: string) => [...mosaics.values()].find((m) => m.members.has(id));
+  /** Where an image's tiles come from at this zoom: its mosaic's from the mosaic's minzoom in. */
+  const tilesOf = (s: Shown) => {
+    const m = mosaicOf(s.f.id);
+    return m && map.getZoom() >= m.minzoom ? m.source : s.source;
+  };
 
   // A source can be gone by the time an event about it arrives (quick
   // switching removes old previews); MapLibre throws if asked about it.
@@ -364,14 +379,14 @@ export function createMapView(container: string, start: { center: [number, numbe
   function syncThumbs(): void {
     for (const s of shown.values()) {
       if (!s.thumb || !map.getLayer(s.thumb)) continue;
-      const tilesReady = map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(s.source);
+      const tilesReady = map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(tilesOf(s));
       const visibility = tilesReady ? 'none' : 'visible';
       if (map.getLayoutProperty(s.thumb, 'visibility') !== visibility) map.setLayoutProperty(s.thumb, 'visibility', visibility);
     }
   }
   map.on('idle', syncThumbs);
   map.on('sourcedata', (e) => {
-    if (e.sourceId?.startsWith('preview-')) syncThumbs();
+    if (e.sourceId?.startsWith('preview-') || e.sourceId?.startsWith('mosaic-')) syncThumbs();
   });
 
   // On 'style.load' rather than 'load': the latter waits until the basemap
@@ -461,7 +476,7 @@ export function createMapView(container: string, start: { center: [number, numbe
   // draws (an empty or damaged file) keeps its outline.
   let outlinesFor = '\u0000';
   function setOutlines(): void {
-    const ids = [...shown.values()].filter((s) => s.covered).map((s) => s.f.id);
+    const ids = withTiled([...shown.values()].filter((s) => s.covered).map((s) => s.f.id));
     if (ids.join('\n') === outlinesFor) return;
     outlinesFor = ids.join('\n');
     map.setPaintProperty('fp-line', 'line-opacity', lineOpacity(ids));
@@ -473,7 +488,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       if (s.covered) continue;
       const thumbUp = !!s.thumb && e.sourceId === s.thumb && map.isSourceLoaded(s.thumb);
       // Below PREVIEW_MIN_ZOOM the tile source has nothing to load, so "loaded" means nothing.
-      const tilesUp = e.sourceId === s.source && map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(s.source);
+      const tilesUp = e.sourceId === tilesOf(s) && map.getZoom() >= PREVIEW_MIN_ZOOM && loaded(tilesOf(s));
       if (thumbUp || tilesUp) changed = s.covered = true;
     }
     if (changed) setOutlines();
@@ -493,14 +508,29 @@ export function createMapView(container: string, start: { center: [number, numbe
       if (id && map.getLayer(id)) map.moveLayer(id, top);
     };
     const placed = new Set<string>();
+    // A mosaic goes just above its last member's own layers, and its
+    // members' buildings above it.
+    const last = new Map<MosaicShown, Shown>();
+    for (const s of shown.values()) {
+      const m = mosaicOf(s.f.id);
+      if (m) last.set(m, s);
+    }
+    const moveBuildings = (s: Shown) => {
+      const b = buildings.get(s.f.id);
+      if (b) buildingLayers(b.source).forEach(move);
+      placed.add(s.f.id);
+    };
     for (const s of shown.values()) {
       move(s.thumb);
       move(s.source);
       move(s.outgoing?.thumb);
       move(s.outgoing?.source);
-      const b = buildings.get(s.f.id);
-      if (b) buildingLayers(b.source).forEach(move);
-      placed.add(s.f.id);
+      const m = mosaicOf(s.f.id);
+      if (!m) moveBuildings(s);
+      else if (last.get(m) === s) {
+        move(m.source);
+        for (const t of shown.values()) if (m.members.has(t.f.id)) moveBuildings(t);
+      }
     }
     for (const [id, b] of buildings) if (!placed.has(id)) buildingLayers(b.source).forEach(move);
   }
@@ -525,6 +555,8 @@ export function createMapView(container: string, start: { center: [number, numbe
       ...(opts.bbox ? { bounds: opts.bbox } : {}),
     });
     map.addLayer({ id, type: 'raster', source: id }, firstSymbol());
+    const mosaic = mosaicOf(f.id);
+    if (mosaic) map.setLayerZoomRange(id, 0, mosaic.minzoom);
     // A new image goes on top; the same image again (a new stretch) keeps
     // its place in the stack, just under its old layers until they go, and
     // stays covered.
@@ -633,12 +665,59 @@ export function createMapView(container: string, start: { center: [number, numbe
       for (const id of buildingLayers(source)) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
   }
 
+  function setMosaics(list: Array<{ tiles: string; bounds: Bbox; minzoom: number; maxzoom: number; members: string[] }>): void {
+    const wanted = new Set(list.map((m) => m.tiles));
+    for (const [tiles, m] of mosaics) {
+      if (wanted.has(tiles)) continue;
+      mosaics.delete(tiles);
+      if (map.getLayer(m.source)) map.removeLayer(m.source);
+      if (map.getSource(m.source)) map.removeSource(m.source);
+    }
+    for (const m of list) {
+      const have = mosaics.get(m.tiles);
+      if (have) {
+        have.members = new Set(m.members);
+        continue;
+      }
+      const id = `mosaic-${++seq}`;
+      map.addSource(id, {
+        type: 'raster',
+        tiles: [cleaned(m.tiles)],
+        tileSize: 256,
+        minzoom: m.minzoom,
+        maxzoom: m.maxzoom,
+        bounds: m.bounds,
+      });
+      map.addLayer({ id, type: 'raster', source: id, minzoom: m.minzoom }, firstSymbol());
+      mosaics.set(m.tiles, { source: id, members: new Set(m.members), minzoom: m.minzoom });
+    }
+    // Members' own tiles only below the mosaic's zooms; the rest at all.
+    for (const s of shown.values()) {
+      for (const id of [s.source, s.outgoing?.source]) {
+        if (id && map.getLayer(id)) map.setLayerZoomRange(id, 0, mosaicOf(s.f.id)?.minzoom ?? 24);
+      }
+    }
+    restack();
+    syncThumbs();
+  }
+
   /** A 512 px whole-image render, warped to Web Mercator so it fits the bbox. */
+  /** Listed capture id -> the tile whose placeholder is the capture's picture. */
+  const pictureHolder = new Map<string, string>();
   function setPlaceholder(f: Footprint, bbox: Bbox, nodata: boolean): void {
     const s = shown.get(f.id);
     if (!s) return;
+    // A listed capture has one placeholder, its whole picture (made with the
+    // list, already clean), held by one of its tiles; the others have none.
+    const tiled = tiledOf(f);
+    if (tiled?.picture) {
+      const holder = pictureHolder.get(tiled.id);
+      if (holder && holder !== f.id && shown.get(holder)?.thumb) return;
+      pictureHolder.set(tiled.id, f.id);
+      bbox = tiled.picture;
+    }
     const [w, south, e, n] = bbox;
-    const url = cleaned(previewUrl(f, 512, true, nodata));
+    const url = tiled?.picture ? new URL(`tiled/${tiled.id}.webp`, document.baseURI).href : cleaned(previewUrl(f, 512, true, nodata));
     const coordinates: [[number, number], [number, number], [number, number], [number, number]] = [[w, n], [e, n], [e, south], [w, south]];
     const existing = s.thumb && map.getSource(s.thumb);
     if (existing) {
@@ -652,7 +731,7 @@ export function createMapView(container: string, start: { center: [number, numbe
   }
 
   function setHover(ids: string | string[] | null): void {
-    const next = ids === null ? [] : typeof ids === 'string' ? [ids] : ids;
+    const next = withTiled(ids === null ? [] : typeof ids === 'string' ? [ids] : ids);
     if (next.join('\n') === hoverIds.join('\n')) return;
     const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
     for (const id of hoverIds) {
@@ -673,6 +752,29 @@ export function createMapView(container: string, start: { center: [number, numbe
   const shapeFeatures: GeoJSON.Feature[] = [];
   let pendingShapes: string[] = [];
   let flushTimer = 0;
+  // ---------- listed tiled captures ----------
+  // Their tiles keep their hit areas (a click on any selects the capture)
+  // but draw no box or dot (as duplicates do); the capture's own outline,
+  // traced from its pixels when the list was built, is a shape of its own.
+  const tiledShapeOf = new Map<string, string>(); // tile id -> shape id
+  let excludedTiles: string[] = []; // drawn as nothing at all
+  /** These ids and the outlines of the listed captures they are tiles of. */
+  function withTiled(ids: string[]): string[] {
+    const extra = ids.map((id) => tiledShapeOf.get(id)).filter((id): id is string => !!id && !ids.includes(id));
+    return extra.length ? [...ids, ...new Set(extra)] : ids;
+  }
+  function setTiled(list: TiledCapture[], excluded: string[]): void {
+    excludedTiles = excluded;
+    for (const c of list) {
+      const id = `tiled:${c.id}`;
+      for (const m of c.members) tiledShapeOf.set(m, id);
+      const properties = { _id: id, collection: 'openaerialmap', platform: 'satellite', acquisition_end: c.date, gsd: c.gsd };
+      shapeFeatures.push({ type: 'Feature', properties, geometry: { type: 'MultiPolygon', coordinates: c.outline } });
+    }
+    setDuplicates(dupGiven);
+    if (!flushTimer) flushTimer = window.setTimeout(flushShapes, 0);
+  }
+
   function addShape(f: Footprint, geometry: GeoJSON.Polygon): void {
     // The properties footprintFilter reads, so filters apply to outlines too.
     const properties = { _id: f.id, collection: f.collection, platform: f.platform, acquisition_end: f.date, gsd: f.gsd, license: f.license };
@@ -703,8 +805,10 @@ export function createMapView(container: string, start: { center: [number, numbe
   // Second copies of a scene (see dedupe) keep their hit area, which the list
   // de-duplicates anyway, but draw nothing, so each scene has one outline.
   let dupIds = new Set<string>();
+  let dupGiven: string[] = [];
   function setDuplicates(ids: string[]): void {
-    const next = new Set(ids);
+    dupGiven = ids;
+    const next = new Set([...ids, ...tiledShapeOf.keys(), ...excludedTiles]);
     const target = { source: 'footprints', sourceLayer: FOOTPRINT_LAYER };
     for (const id of dupIds)
       if (!next.has(id)) {
@@ -883,11 +987,13 @@ export function createMapView(container: string, start: { center: [number, numbe
     visibleFootprints,
     countVisibleFootprints,
     footprintsAt,
-    previewLoaded: () => [...shown.values()].every((s) => loaded(s.source)),
+    previewLoaded: () => [...shown.values()].every((s) => loaded(tilesOf(s))),
     showImage,
     hideImages,
     setBuildings,
     setBuildingsVisible,
+    setMosaics,
+    setTiled,
   };
 }
 
