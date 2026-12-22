@@ -204,7 +204,8 @@ const params = new URLSearchParams(location.hash.slice(1));
 if (!window.DecompressionStream || ['item', 'lat', 'lon', 'z'].some(key => params.has(key))) return;
 const map = document.getElementById('map');
 const globeZoom = ${globeZoomForSize.toString()};
-const z = Math.floor(globeZoom(Math.min(map.clientWidth, map.clientHeight)));
+const phone = matchMedia('(max-width: 720px), (max-height: 500px)').matches;
+const z = Math.floor(globeZoom(Math.min(map.clientWidth, map.clientHeight), phone ? 0.75 : 1.1));
 for (const path of ${JSON.stringify(openingTiles)}[z]) {
   const link = document.createElement('link');
   link.rel = 'preload';

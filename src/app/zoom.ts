@@ -16,8 +16,10 @@ export function needsZoomHint(corners: { x: number; y: number }[], width: number
   return !spansView || area < fullArea * 0.8;
 }
 
-/** Fit the globe to three quarters of the shorter side of the map pane.
+/** Fit the globe to a share of the shorter side of the map pane: three
+ * quarters by default, nearly all of it on desktop (see globeZoom in main.ts;
+ * the drawn globe comes out about 5% smaller than this estimate).
  * The globe's diameter is about 144 × 2^zoom CSS pixels. */
-export function globeZoomForSize(size: number): number {
-  return Math.max(0.5, Math.min(3, Math.log2((0.75 * size) / 144)));
+export function globeZoomForSize(size: number, share = 0.75): number {
+  return Math.max(0.5, Math.min(3, Math.log2((share * size) / 144)));
 }

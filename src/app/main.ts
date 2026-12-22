@@ -106,7 +106,8 @@ if (openingLink) setTimeout(openOnLink, 4000);
 function globeZoom(): number {
   const el = document.getElementById('map');
   const size = el ? Math.min(el.clientWidth, el.clientHeight) : 600;
-  return globeZoomForSize(size);
+  // Phones keep a margin round it; desktops have the room for a big globe.
+  return globeZoomForSize(size, PHONE ? 0.75 : 1.1);
 }
 // Phones have no filters (too much for the room): the defaults, whatever
 // the link says.
