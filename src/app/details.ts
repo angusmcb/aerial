@@ -7,7 +7,8 @@
 // /info for its bands (already in the browser cache from the prefetch, see
 // items.ts), and the buildings catalogue's item for the image.
 import { PREVIEW_URL, STAC_URL, titilerFetch } from '../stac';
-import { displaySub, displayTitle, EDGE_TILES, fmtBytes, fmtDate, fmtGsd, platformLabel, previewUrl, renderSettings, sourceLabel, tileUrl, type Footprint } from './oam';
+import { displaySub, displayTitle, fmtBytes, fmtDate, fmtGsd, platformLabel, previewUrl, renderSettings, sourceLabel, tileUrl, type Footprint } from './oam';
+import { buildingsItem, buildingsItemUrl } from './buildings';
 
 /** What main.ts knows of an image that the footprint doesn't carry. */
 export interface DetailsExtras {
@@ -23,8 +24,6 @@ export interface DetailsExtras {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const stacItemUrl = (f: Footprint) => `${STAC_URL}/collections/${encodeURIComponent(f.collection)}/items/${encodeURIComponent(f.id)}`;
 
-const BUILDINGS_STAC = 'https://buildings.angusmcb.com/stac';
-const buildingsItemUrl = (f: Footprint) => `${BUILDINGS_STAC}/collections/${encodeURIComponent(f.collection)}/items/${encodeURIComponent(f.id)}.json`;
 const infoUrl = (f: Footprint) => `${PREVIEW_URL}/collections/${f.collection}/items/${f.id}/info?assets=${f.assetName}`;
 
 /** JSON fetched once per URL; null for a 404 (the buildings catalogue: not
@@ -164,7 +163,7 @@ function draw(): void {
   );
   void load('item', getJson(stacItemUrl(f)));
   void load('info', getJson(infoUrl(f), titilerFetch));
-  void load('buildings', getJson(buildingsItemUrl(f)));
+  void load('buildings', buildingsItem(f));
 }
 
 /** Bands from TiTiler's /info: how many, of what type, and what each is. */
@@ -217,7 +216,6 @@ function buildingRows(f: Footprint, x: DetailsExtras, b: Loaded, imageArea?: num
     text('Threshold', p['buildings:threshold']),
     url('STAC item', buildingsItemUrl(f)),
     ...Object.entries(assets).map(([k, a]) => url(k, a?.href, [a?.title, a?.['file:size'] ? fmtBytes(a['file:size']) : ''].filter(Boolean).map((t) => esc(String(t))).join(' · '))),
-    version ? url('Vector tiles', `${EDGE_TILES}/buildings/${encodeURIComponent(f.collection)}/${encodeURIComponent(f.id)}/${encodeURIComponent(version)}/{z}/{x}/{y}.mvt`, 'XYZ, Mapbox Vector Tiles') : null,
   ];
 }
 

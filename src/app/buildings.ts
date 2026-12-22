@@ -1,50 +1,70 @@
 // Buildings detected in the imagery: a STAC catalogue at
-// buildings.angusmcb.com with one item per source image, using the source's
-// own IDs, and a PMTiles archive per version. The edge Worker answers
-// /buildings/{collection}/{id}.json with the TileJSON of the image's latest
-// version and its "buildings:count" (tiles-worker src/latest.ts): one small
-// request, cached for a day and then served stale while rechecked, answers
-// both the card's chip and the map layer, which loads the same URL from the
-// browser cache. (This replaced reading the catalogue's 3.6 MB
-// collection.json to find which images have items, then each item.)
-// 404: the image hasn't been processed. No "tiles": processed, no buildings.
+// buildings.angusmcb.com with one item per source image (using the source's
+// own IDs) and a PMTiles archive per version, read straight from there (an
+// R2 bucket's public domain, so no Worker request is made). The item names
+// its latest version's archive (assets.pmtiles) and its "buildings:count":
+// 404: the image hasn't been processed; a count of 0 and no archive:
+// processed, no buildings. The map draws the archive through buildingtiles.ts.
+//
 // The notable feed carries the counts of its images, groups included
-// (feedBuildings), so its cards ask nothing; the TileJSON itself is fetched
-// by the map only when an image with buildings is shown.
-import { EDGE_TILES, feedBuildings, type Footprint } from './oam';
+// (feedBuildings), so its cards ask nothing; the item is read when an image
+// is hovered or shown, for its archive, and for cards off the feed.
+import { prepare } from './buildingtiles';
+import { feedBuildings, type Footprint } from './oam';
+
+export const BUILDINGS_STAC = 'https://buildings.angusmcb.com/stac';
+export const buildingsItemUrl = (f: Pick<Footprint, 'collection' | 'id'>) =>
+  `${BUILDINGS_STAC}/collections/${encodeURIComponent(f.collection)}/items/${encodeURIComponent(f.id)}.json`;
 
 export interface Buildings {
-  /** TileJSON for the archive's tiles at the edge. */
-  tilejson: string;
+  /** The archive's URL, when it has buildings (null if not known here). */
+  archive: string | null;
   count: number | null;
 }
 
-const cache = new Map<string, Promise<Buildings | null>>();
-
-/** The buildings for an image, or null if there are none (yet). */
-export function buildingsFor(f: Footprint): Promise<Buildings | null> {
-  const key = `${f.collection}/${f.id}`;
-  let p = cache.get(key);
+const items = new Map<string, Promise<any>>();
+/** The image's buildings item, null if not processed yet (404). Fetched once;
+ * a failure is asked again next time (rejects). Shared with the details. */
+export function buildingsItem(f: Pick<Footprint, 'collection' | 'id'>): Promise<any> {
+  const url = buildingsItemUrl(f);
+  let p = items.get(url);
   if (!p) {
-    const tilejson = `${EDGE_TILES}/buildings/${encodeURIComponent(f.collection)}/${encodeURIComponent(f.id)}.json`;
-    const known = feedBuildings.get(key);
-    if (known !== undefined) return Promise.resolve(known ? { tilejson, count: known } : null);
-    p = fetch(tilejson)
-      .then((r) => {
-        if (r.status === 404) return null;
-        if (!r.ok) throw new Error(`Buildings: HTTP ${r.status}`);
-        return r.json();
-      })
-      .then((tj) => {
-        if (!Array.isArray(tj?.tiles)) return null;
-        const count = tj['buildings:count'];
-        return { tilejson, count: typeof count === 'number' ? count : null };
-      })
-      .catch(() => {
-        cache.delete(key); // a network failure: try again next time
-        return null;
-      });
-    cache.set(key, p);
+    p = fetch(url).then((r) => {
+      if (r.status === 404) return null;
+      if (!r.ok) throw new Error(`Buildings: HTTP ${r.status}`);
+      return r.json();
+    });
+    p.catch(() => items.delete(url));
+    items.set(url, p);
   }
   return p;
+}
+
+/** The item's archive and count, or null when there are no buildings to draw. */
+function fromItem(item: any): Buildings | null {
+  const count = item?.properties?.['buildings:count'];
+  const href = item?.assets?.pmtiles?.href;
+  if (typeof href !== 'string' || !/^https:\/\//.test(href) || count === 0) return null;
+  return { archive: href, count: typeof count === 'number' ? count : null };
+}
+
+/** The image's buildings for its card, or null if there are none (yet):
+ * from the feed when it knows (archive: null), else from the item. */
+export function buildingsFor(f: Footprint): Promise<Buildings | null> {
+  const known = feedBuildings.get(`${f.collection}/${f.id}`);
+  if (known !== undefined) return Promise.resolve(known ? { archive: null, count: known } : null);
+  return buildingsItem(f).then(fromItem, () => null);
+}
+
+/** The image's buildings for the map: always with its archive. */
+export function buildingsArchive(f: Footprint): Promise<Buildings | null> {
+  if (feedBuildings.get(`${f.collection}/${f.id}`) === 0) return Promise.resolve(null);
+  return buildingsItem(f).then(fromItem, () => null);
+}
+
+/** Hovered or about to be shown: start reading its archive's header. */
+export function prepareBuildings(f: Footprint): void {
+  const known = feedBuildings.get(`${f.collection}/${f.id}`);
+  if (known === 0 || known === null) return;
+  void buildingsArchive(f).then((b) => b?.archive && prepare(b.archive));
 }

@@ -1,6 +1,7 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the selected images (each a 512 px placeholder, then TiTiler tiles).
 import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
+import { extent as buildingExtent, sourceUrl as buildingSourceUrl, warm as warmBuildingTiles } from './buildingtiles';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
 // is bundled in as text instead (it imports nothing) and started from a
@@ -82,7 +83,7 @@ export interface MapView {
   footprintsAt(point: [number, number]): { exact: MapGeoJSONFeature[]; near: MapGeoJSONFeature[] };
   previewLoaded(): boolean;
   /** Detected buildings over a selected image (a TileJSON URL), or none. */
-  setBuildings(imageId: string, tilejson: string | null): void;
+  setBuildings(imageId: string, archive: string | null): void;
   setBuildingsVisible(visible: boolean): void;
   /** Captures drawn as one mosaic from its minzoom in, their own tiles
    * only below it (mosaic.ts); replaces the previous list. */
@@ -198,9 +199,10 @@ export function createMapView(container: string, start: { center: [number, numbe
   }
 
   const warmedLandingTiles = new Set<string>();
-  function warmLandingTiles(landing: LandingView, source: LandingTileSource): void {
+  /** The (up to 4) tiles of a source nearest the landing view's centre. */
+  function landingTiles(landing: LandingView, source: Omit<LandingTileSource, 'template'>): Array<[number, number, number]> {
     const zoom = source.tileSize === 256 ? Math.round(landing.zoom + 1) : Math.floor(landing.zoom);
-    if (zoom < source.minZoom) return;
+    if (zoom < source.minZoom) return [];
     const z = Math.min(zoom, source.maxZoom);
     const tiles = 2 ** z;
     const x = landing.center.x * tiles;
@@ -211,7 +213,7 @@ export function createMapView(container: string, start: { center: [number, numbe
     const halfWidth = landing.flat ? clientWidth / (2 * tilePixels) : 0;
     const halfHeight = landing.flat ? clientHeight / (2 * tilePixels) : 0;
     const [west, south, east, north] = source.bounds ?? [-180, -85.051129, 180, 85.051129];
-    if (west > east) return;
+    if (west > east) return [];
     const nw = MercatorCoordinate.fromLngLat([west, north]);
     const se = MercatorCoordinate.fromLngLat([east, south]);
     const minCol = Math.floor(nw.x * tiles), maxCol = Math.ceil(se.x * tiles);
@@ -227,7 +229,10 @@ export function createMapView(container: string, start: { center: [number, numbe
       }
     }
     visible.sort((a, b) => a.distance - b.distance);
-    for (const { col, row } of visible.slice(0, 4)) {
+    return visible.slice(0, 4).map(({ col, row }) => [z, col, row]);
+  }
+  function warmLandingTiles(landing: LandingView, source: LandingTileSource): void {
+    for (const [z, col, row] of landingTiles(landing, source)) {
       const url = source.template.replace('{z}', String(z)).replace('{x}', String(col)).replace('{y}', String(row));
       if (warmedLandingTiles.has(url)) continue;
       warmedLandingTiles.add(url);
@@ -257,18 +262,14 @@ export function createMapView(container: string, start: { center: [number, numbe
   }
 
   function warmBuildings(imageId: string, bbox: Bbox, maxZoom: number): void {
-    const id = buildings.get(imageId)?.source;
-    const source = id ? map.getSource<VectorTileSource>(id) : undefined;
-    const landing = source && landingView(bbox, maxZoom);
-    if (!source || !landing) return;
-    const warm = () => {
-      if (map.getSource(id!) !== source || source.tiles?.length !== 1 || source.scheme === 'tms') return;
-      warmLandingTiles(landing, {
-        template: source.tiles[0], tileSize: 512, minZoom: source.minzoom, maxZoom: source.maxzoom, bounds: source.bounds,
-      });
-    };
-    if (source.tiles) warm();
-    else source.once('data', warm); // Reuse the TileJSON MapLibre is already loading.
+    const archive = buildings.get(imageId)?.url;
+    const landing = archive && landingView(bbox, maxZoom);
+    if (!archive || !landing) return;
+    // Zooms and bounds from the archive's header (read once, for MapLibre too).
+    void buildingExtent(archive).then((e) => {
+      if (!e || buildings.get(imageId)?.url !== archive) return;
+      warmBuildingTiles(archive, landingTiles(landing, { tileSize: 512, minZoom: e.minzoom, maxZoom: e.maxzoom, bounds: e.bounds }));
+    });
   }
   // Credits sit behind the (i) button until clicked. The basemap's own
   // credit comes from its style; the shown images' providers and licences
@@ -608,24 +609,25 @@ export function createMapView(container: string, start: { center: [number, numbe
   // so the roofs show through, and a magenta outline, a colour imagery
   // almost never has. One source per selected image that has buildings.
   const BUILDING = '#ff1fd2';
-  const buildings = new Map<string, { url: string; source: string }>(); // image id ->
+  const buildings = new Map<string, { url: string; source: string }>(); // image id -> archive URL, source
   let buildingsVisible = true;
   const buildingLayers = (source: string) => [`${source}-coverage`, `${source}-fill`, `${source}-line`];
-  function setBuildings(imageId: string, tilejson: string | null): void {
+  function setBuildings(imageId: string, archive: string | null): void {
     const old = buildings.get(imageId);
-    if ((old?.url ?? null) === tilejson) return;
+    if ((old?.url ?? null) === archive) return;
     if (old) {
       for (const id of buildingLayers(old.source)) if (map.getLayer(id)) map.removeLayer(id);
       if (map.getSource(old.source)) map.removeSource(old.source);
       buildings.delete(imageId);
     }
-    if (!tilejson) return;
+    if (!archive) return;
     const id = `bld-${++seq}`;
     const [coverage, fill, line] = buildingLayers(id);
-    buildings.set(imageId, { url: tilejson, source: id });
+    buildings.set(imageId, { url: archive, source: id });
     const layout = { visibility: buildingsVisible ? 'visible' : 'none' } as const;
-    // The TileJSON gives the archive's own zooms; MapLibre overzooms past its last.
-    map.addSource(id, { type: 'vector', url: tilejson });
+    // Read from the PMTiles archive itself (buildingtiles.ts). Its TileJSON
+    // gives the archive's own zooms; MapLibre overzooms past its last.
+    map.addSource(id, { type: 'vector', url: buildingSourceUrl(archive) });
     const source = map.getSource<VectorTileSource>(id)!;
     // Older archives only contain building outlines. Reuse the metadata
     // MapLibre fetched to add the overview layer where it is available.

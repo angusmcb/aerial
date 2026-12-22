@@ -39,7 +39,7 @@ import * as items from './items';
 import { createSearch } from './search';
 import { createSheet } from './sheet';
 import { loadCatalogue } from './catalogue';
-import { buildingsFor, type Buildings } from './buildings';
+import { buildingsArchive, buildingsFor, prepareBuildings, type Buildings } from './buildings';
 import { detailsOpen, openDetails, type DetailsExtras } from './details';
 
 // Cards load their image only when scrolled into view, so a long list is
@@ -719,11 +719,12 @@ async function selectGroup(f: Footprint, members: GroupMember[], selecting: stri
 async function load(s: Selected, opts: { zoom: boolean }): Promise<void> {
   const { f } = s;
   // The buildings overlay can load independently of the imagery preview.
-  void buildingsFor(f).then((b) => {
+  void buildingsFor(f).then((b) => showBuildingCount(f, b));
+  void buildingsArchive(f).then((b) => {
     showBuildingCount(f, b);
     if (!alive(s)) return;
     s.buildings = b;
-    view.setBuildings(f.id, b?.tilejson ?? null);
+    view.setBuildings(f.id, b?.archive ?? null);
     if (flyingToSelected && state.showBuildings && s.bbox) view.warmBuildings(f.id, s.bbox, IMAGE_ZOOM_LIMIT);
     renderBuildingsChip();
   });
@@ -1616,6 +1617,9 @@ function hovered(id: string | null): void {
   const fs = e ? e.members : image ? [image] : [];
   view.setHover(fs.length ? fs.map((f) => f.id) : id);
   if (fs.length) items.prefetchFirst(fs.slice(0, 6));
+  // Its buildings archive's header and directories, so they draw on a click
+  // with only their tiles still to fetch.
+  if (state.showBuildings) for (const f of fs.slice(0, 2)) prepareBuildings(f);
 }
 sidebar.addEventListener('mouseover', (e) => {
   hovered((e.target as HTMLElement).closest<HTMLElement>('.card')?.dataset.id ?? null);
