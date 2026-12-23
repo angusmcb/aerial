@@ -13,6 +13,14 @@ body { display: grid; grid-template-rows: 1fr; }
 button, select, input { font: inherit; color: inherit; }
 
 
+.map-error {
+  display: grid; place-items: center; padding: 24px;
+  color: white; background: #1d2d41; font-size: 16px; line-height: 1.55;
+}
+.map-error > div { max-width: 32rem; }
+.map-error h1 { margin: 0; font-size: 1.6em; line-height: 1.2; }
+.map-error p { margin: 1em 0 0; color: #e0e9f3; }
+
 .layout { display: grid; grid-template-columns: var(--sidebar) 1fr; min-height: 0; }
 /* Space around the globe: night blue, a shade lighter behind the globe. */
 #map { position: relative; min-height: 0; background: #1d2d41 radial-gradient(ellipse at 50% 45%, #253a54 0%, #1d2d41 50%, #172436 100%); }

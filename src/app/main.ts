@@ -7,7 +7,7 @@ import { globeZoomForSize } from './zoom';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { observeCleanImages, setClip } from './edges';
 import './app.css';
-import type { MapGeoJSONFeature, MapSourceDataEvent } from 'maplibre-gl';
+import { GPUInitializationError, type MapGeoJSONFeature, type MapSourceDataEvent } from 'maplibre-gl';
 import { createMapView, fitTo } from './mapview';
 import { addTerrain } from './terrain';
 import {
@@ -170,11 +170,22 @@ function writeUrl(mode: 'push' | 'replace' = 'replace'): void {
 }
 
 // ---------- map ----------
-const view = createMapView('map', {
-  // Default centre on Somalia, so the globe shows Africa and Asia together.
-  center: [Number(params.get('lon') ?? 46), Number(params.get('lat') ?? 5)],
-  zoom: state.zoom,
-});
+function startMap() {
+  try {
+    return createMapView('map', {
+      // Default centre on Somalia, so the globe shows Africa and Asia together.
+      center: [Number(params.get('lon') ?? 46), Number(params.get('lat') ?? 5)],
+      zoom: state.zoom,
+    });
+  } catch (error) {
+    if (error instanceof GPUInitializationError) {
+      const message = document.querySelector<HTMLTemplateElement>('#webgl-error')!;
+      document.body.replaceChildren(message.content);
+    }
+    throw error;
+  }
+}
+const view = startMap();
 const map = view.map;
 // Older captures cut into tiles: one image each, with its own name and
 // outline (tiled.ts). The list regroups once they are known.
