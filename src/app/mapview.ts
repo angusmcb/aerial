@@ -650,19 +650,23 @@ export function createMapView(container: string, start: { center: [number, numbe
           'fill-color': BUILDING,
           'fill-antialias': false,
           // Sparse detections can round to a fraction of zero in occupied cells.
-          'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.25, 0.02, 0.6, 0.15, 0.85],
+          'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.08, 0.02, 0.21, 0.15, 0.38],
         },
       }, fill);
     });
     const src = { source: id, 'source-layer': 'buildings' } as const;
-    map.addLayer({ id: fill, type: 'fill', ...src, layout, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
+    map.addLayer({ id: fill, type: 'fill', ...src, layout, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.08 } }, firstSymbol());
     map.addLayer(
       {
         id: line,
         type: 'line',
         ...src,
         layout,
-        paint: { 'line-color': BUILDING, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 18, 2] },
+        paint: {
+          'line-color': BUILDING,
+          'line-opacity': 0.95,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.5, 18, 1.7],
+        },
       },
       firstSymbol(),
     );
