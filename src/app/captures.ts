@@ -124,6 +124,8 @@ const SURVEY_SPAN = 21;
 const SURVEY_TOUCH = 0.0005; // degrees: about 50 m
 const SURVEY_GSD_RATIO = 1.5;
 const REVISIT = 0.8; // of the smaller image's box, on another day: the same ground flown again
+const HOLDS = 4; // times a flight's box, holding most of it: an image over that flight, not beside it
+const MOSAIC_OF = 3; // flights an image holds to be their mosaic
 const DAY = 86_400_000;
 
 const STOP = new Set(['the', 'of', 'and', 'de', 'la', 'del', 'team', 'for', 'in', 'uav', 'drone', 'gis', 'unknown', 'none']);
@@ -229,6 +231,7 @@ function surveyGroups<T extends CaptureScene>(run: T[], extent: (f: T) => Bbox |
   // Candidate pairs: touching, from producers that could be one. A sweep
   // along longitude keeps it near linear.
   const near: Array<[number, number, number]> = [];
+  const held = run.map(() => 0);
   const order = run.map((_, i) => i).filter((i) => box[i] && !Number.isNaN(day[i])).sort((a, b) => box[a]![0] - box[b]![0]);
   for (let x = 0; x < order.length; x++) {
     const i = order[x], a = box[i]!;
@@ -237,6 +240,8 @@ function surveyGroups<T extends CaptureScene>(run: T[], extent: (f: T) => Bbox |
       if (b[0] > a[2] + SURVEY_TOUCH) break;
       if (b[1] > a[3] + SURVEY_TOUCH || a[1] > b[3] + SURVEY_TOUCH) continue;
       if (words[i].size && words[j].size && ![...words[i]].some((w) => words[j].has(w))) continue;
+      const small = Math.min(area(a), area(b));
+      if (Math.max(area(a), area(b)) >= HOLDS * small && overlap(a, b) > REVISIT * small) held[area(a) > area(b) ? i : j]++;
       const gi = run[i].gsd, gj = run[j].gsd;
       const sameRes = !gi || !gj || Math.max(gi, gj) / Math.min(gi, gj) <= SURVEY_GSD_RATIO;
       const days = Math.abs(day[i] - day[j]);
@@ -248,6 +253,11 @@ function surveyGroups<T extends CaptureScene>(run: T[], extent: (f: T) => Bbox |
   // Closest in time first, so a survey forms before series links reach it.
   near.sort((p, q) => p[0] - q[0]);
   for (const [days, i, j] of near) {
+    // An image whose box holds several of the flights is their finished
+    // mosaic ("Tongatapu Post TC Gita Mosaic" over its 20 flights): drawn
+    // with them, the rougher flights would cover it. A long diagonal
+    // strip's box may hold a short flight, but not several.
+    if (held[i] >= MOSAIC_OF || held[j] >= MOSAIC_OF) continue;
     const ri = find(i), rj = find(j);
     if (ri === rj) continue;
     if (days !== Infinity) {

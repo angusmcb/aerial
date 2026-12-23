@@ -160,6 +160,18 @@ test('a series never joins two visits to the same ground', () => {
   assert.equal(groupCaptures(list, (f) => box[f.id]).length, 1);
 });
 
+test("a mosaic of a survey's flights stays apart from them; a strip holding one short flight joins", () => {
+  const p = { provider: 'World Bank, V-TOL Aerospace' };
+  const flights = [0, 1, 2, 3].map((k) => drone(`TC-Gita-2018_UAV4R_Flight${k + 1}`, '2018-02-23', p));
+  const mosaic = drone('Tongatapu Post TC Gita Mosaic', '2018-02-21', { ...p, gsd: 0.074 });
+  const box = (f) => (f === mosaic ? [0, 0, 0.04, 0.01] : row(flights.indexOf(f)));
+  assert.deepEqual(groupCaptures([mosaic, ...flights], box).map((g) => g.length), [1, 4]);
+  // A long strip's box over one short flight (Kakuma 10A Flight 01): still one survey.
+  const strip = drone('Mission 10B Flight 02', '2022-11-14');
+  const short = drone('Mission 10A Flight 01', '2022-11-14');
+  assert.equal(groupCaptures([strip, short], (f) => (f === strip ? [0, 0, 0.04, 0.01] : [0.01, 0, 0.02, 0.01])).length, 1);
+});
+
 test('series titles: numbers vary, years and dates do not', () => {
   assert.equal(seriesTitle('U_047_V1.1'), 'u #');
   assert.equal(seriesTitle('P_119_V0'), 'p #');
