@@ -11,6 +11,7 @@ import maplibreWorkerCode from 'maplibre-gl/dist/maplibre-gl-worker.mjs?raw';
 // OpenFreeMap Positron, inlined at build time (see vite.config.ts).
 import basemapStyle, { compactTiles } from 'virtual:basemap-style';
 import { cleaned } from './edges';
+import { geometryBbox, isPlaceholder, tileStep, withPiece, type SeenSize } from './extents';
 import { tiledOf, type TiledCapture } from './tiled';
 import { titilerFetch } from '../stac';
 import {
@@ -854,15 +855,19 @@ export function createMapView(container: string, start: { center: [number, numbe
    * the globe's horizon) already have their dot. Updated as zoom changes
    * and as footprint tiles load.
    */
-  const extents = new Map<string, Bbox>(); // footprint id -> lon/lat bbox, merged across tiles
+  const extents = new Map<string, SeenSize>(); // footprint id -> its lon/lat bbox, merged across tiles
   let smallIds = new Set<string>();
   let smallAtZoom = NaN;
   function collectExtents(): void {
     for (const f of map.querySourceFeatures('footprints', { sourceLayer: FOOTPRINT_LAYER })) {
       const id = String(f.properties._id);
-      const b = geometryBbox(f.geometry, extents.get(id));
-      if (b) extents.set(id, b);
-      noteOutline(id, f.geometry, (f as { tile?: { z: number } }).tile?.z ?? Math.floor(map.getZoom()));
+      const z = (f as { tile?: { z: number } }).tile?.z ?? Math.floor(map.getZoom());
+      const own = geometryBbox(f.geometry);
+      if (!own) continue;
+      const tileZ = Math.min(z, FOOTPRINT_MAX_ZOOM);
+      extents.set(id, withPiece(extents.get(id), own, tileZ));
+      // (A placeholder's shape says nothing: no outline.)
+      if (!isPlaceholder(own, tileZ)) noteOutline(id, f.geometry, z);
     }
   }
 
@@ -880,7 +885,7 @@ export function createMapView(container: string, start: { center: [number, numbe
   function noteOutline(id: string, g: GeoJSON.Geometry, z: number): void {
     const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
     // One step of the tile's coordinate grid (4096 across), in degrees.
-    const step = 360 / 2 ** Math.min(z, FOOTPRINT_MAX_ZOOM) / 4096;
+    const step = tileStep(Math.min(z, FOOTPRINT_MAX_ZOOM));
     for (const rings of polys) {
       if (!outlined.has(id) && rings.some((r) => slanted(r, step))) outlined.add(id);
       const area = ringsArea(rings);
@@ -916,7 +921,7 @@ export function createMapView(container: string, start: { center: [number, numbe
     // only at zooms where footprints are far bigger than a dot anyway.
     const worldPx = Math.PI * 144 * 2 ** z;
     const next = new Set<string>();
-    for (const [id, [w, s, e, n]] of extents) {
+    for (const [id, { bbox: [w, s, e, n] }] of extents) {
       const ground = Math.max((e - w) * Math.cos((((s + n) / 2) * Math.PI) / 180), n - s);
       if ((ground / 360) * worldPx < DOT_BELOW_PX) next.add(id);
     }
@@ -1070,7 +1075,6 @@ function lineOpacity(selectedIds: string[]): ExpressionSpecification {
   return ['case', DUP, 0, SHAPED, 0, shapeOpacity(selectedIds)];
 }
 
-/** Lng/lat extent of a (tile-clipped) geometry, merged into `into`. */
 /**
  * A ring with an edge that is clearly neither horizontal nor vertical: more
  * than about 1° off (and more than a few steps of the tile's grid), and at
@@ -1101,21 +1105,6 @@ function ringsArea(rings: number[][][]): number {
     return Math.abs(a) / 2;
   };
   return rings.reduce((sum, r, i) => sum + (i === 0 ? one(r) : -one(r)), 0);
-}
-
-function geometryBbox(g: GeoJSON.Geometry, into?: Bbox): Bbox | undefined {
-  const b: Bbox = into ? [...into] : [Infinity, Infinity, -Infinity, -Infinity];
-  const visit = (c: unknown): void => {
-    if (typeof (c as number[])[0] === 'number') {
-      const [x, y] = c as number[];
-      if (x < b[0]) b[0] = x;
-      if (y < b[1]) b[1] = y;
-      if (x > b[2]) b[2] = x;
-      if (y > b[3]) b[3] = y;
-    } else for (const d of c as unknown[]) visit(d);
-  };
-  if ('coordinates' in g) visit(g.coordinates);
-  return b[0] <= b[2] ? b : undefined;
 }
 
 export function fitTo(map: MlMap, bbox: LngLatBoundsLike, maxZoom = 18, eventData?: object, duration = 1200): void {

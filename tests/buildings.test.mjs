@@ -47,3 +47,16 @@ test('the notable feed\'s building counts answer without a request; others read 
     globalThis.fetch = realFetch;
   }
 });
+
+test('no buildings and a failed request are told apart', async () => {
+  const realFetch = globalThis.fetch;
+  const f = (id) => ({ id, collection: 'openaerialmap' });
+  globalThis.fetch = async (url) => new Response('{}', { status: String(url).includes('missing') ? 404 : 503 });
+  try {
+    assert.equal(await buildingsFor(f('missing')), null);
+    assert.equal(await buildingsFor(f('down')), undefined);
+    assert.equal(await buildingsArchive(f('down')), undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

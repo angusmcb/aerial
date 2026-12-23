@@ -1,6 +1,7 @@
 import { imageNavigation } from './navigation';
 import { groupCaptures, isSurvey, surveyName } from './captures';
 import CountryWorker from './country.worker?worker';
+import { geometryBbox, placesImage, union } from './extents';
 import { nearbyZoom } from './nearby';
 import { globeZoomForSize } from './zoom';
 import 'maplibre-gl/dist/maplibre-gl.css';
@@ -11,6 +12,7 @@ import { createMapView, fitTo } from './mapview';
 import { addTerrain } from './terrain';
 import {
   DEFAULT_FILTERS,
+  FOOTPRINT_MAX_ZOOM,
   PLATFORMS,
   RESOLUTIONS,
   SOURCES,
@@ -186,21 +188,17 @@ void view.ready.then(() => addTerrain(map, $<HTMLButtonElement>('#terrain-toggle
 
 /** Each footprint's extent so far, from the pieces of it the tiles hold
  * (until its STAC bbox is in): enough to tell whether two Vantor strips, or
- * two OAM tiles, touch. */
+ * two OAM tiles, touch. Only from tiles fine enough to tell (extents.ts):
+ * zoomed out, separate images a few km apart share one coarse square. */
 const extents = new Map<string, Bbox>();
-function extendExtent(id: string, g: GeoJSON.Geometry): void {
-  let b = extents.get(id);
-  const visit = (c: unknown): void => {
-    if (typeof (c as number[])[0] === 'number') {
-      const [x, y] = c as number[];
-      b = b ? [Math.min(b[0], x), Math.min(b[1], y), Math.max(b[2], x), Math.max(b[3], y)] : [x, y, x, y];
-    } else for (const d of c as unknown[]) visit(d);
-  };
-  if ('coordinates' in g) visit(g.coordinates);
-  if (b) extents.set(id, b);
+function extendExtent(id: string, f: MapGeoJSONFeature): void {
+  const z = Math.min((f as { _z?: number })._z ?? Math.floor(map.getZoom()), FOOTPRINT_MAX_ZOOM);
+  const piece = geometryBbox(f.geometry);
+  if (piece && placesImage(piece, z)) extents.set(id, union(extents.get(id), piece));
 }
 
-/** An image's box: exact once STAC has it, else from the footprint tiles. */
+/** An image's box: exact once STAC has it, else from the footprint tiles
+ * (undefined until either can place it). */
 const extentOf = (f: Footprint) => items.cachedBbox(f) ?? extents.get(f.id);
 
 function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
@@ -212,7 +210,7 @@ function uniqueFootprints(features: MapGeoJSONFeature[]): Footprint[] {
       if (isExcluded(fp)) continue; // hidden on purpose (tiled.ts)
       seen.set(id, fp);
     }
-    if (f.properties.collection !== 'planet-opendata') extendExtent(id, f.geometry);
+    if (f.properties.collection !== 'planet-opendata') extendExtent(id, f);
   }
   return [...seen.values()];
 }
@@ -726,7 +724,7 @@ async function load(s: Selected, opts: { zoom: boolean }): Promise<void> {
   void buildingsArchive(f).then((b) => {
     showBuildingCount(f, b);
     if (!alive(s)) return;
-    s.buildings = b;
+    s.buildings = b ?? null;
     view.setBuildings(f.id, b?.archive ?? null);
     if (flyingToSelected && state.showBuildings && s.bbox) view.warmBuildings(f.id, s.bbox, IMAGE_ZOOM_LIMIT);
     renderBuildingsChip();
@@ -965,10 +963,14 @@ function chipsHtml(f: Footprint): string {
   ].join('');
 }
 
-function showBuildingCount(f: Footprint, buildings: Buildings | null): void {
-  const count = buildings?.count;
+/** Zero is kept too (none found, or not processed): a capture's total waits
+ * for all its scenes. Not a failed request (undefined), nor in place of a
+ * count already known. */
+function showBuildingCount(f: Footprint, buildings: Buildings | null | undefined): void {
+  if (buildings === undefined) return;
+  const count = buildings ? buildings.count : 0;
   const key = `${f.collection}/${f.id}`;
-  if (count == null || count <= 0 || buildingCounts.get(key) === count) return;
+  if (count == null || buildingCounts.get(key) === count || (count === 0 && buildingCounts.has(key))) return;
   buildingCounts.set(key, count);
   updateChips(f);
 }
