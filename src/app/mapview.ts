@@ -1,7 +1,7 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the selected images (each a 512 px placeholder, then TiTiler tiles).
 import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
-import { extent as buildingExtent, sourceUrl as archiveSourceUrl, tileUrl as archiveTileUrl, useEarlyReads, warm as warmBuildingTiles } from './archives';
+import { extent as buildingExtent, sourceUrl as archiveSourceUrl, splice, tileUrl as archiveTileUrl, useEarlyReads, warm as warmBuildingTiles } from './archives';
 import { pageReads } from './earlyreads';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
@@ -18,6 +18,8 @@ import {
   FOOTPRINT_LAYER,
   FOOTPRINT_MAX_ZOOM,
   FOOTPRINTS_PMTILES,
+  LOWZOOM_MAX_ZOOM,
+  LOWZOOM_PMTILES,
   PREVIEW_MIN_ZOOM,
   footprintFilter,
   nativeZoom,
@@ -399,6 +401,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       // Read from the archive's copy in R2 (archives.ts), beginning with the
       // bytes the page's inline script has already asked for.
       useEarlyReads(FOOTPRINTS_PMTILES, pageReads());
+      if (LOWZOOM_PMTILES) splice(FOOTPRINTS_PMTILES, LOWZOOM_PMTILES, LOWZOOM_MAX_ZOOM);
       map.addSource('footprints', {
         type: 'vector',
         // Straight to the tiles, with the archive's zooms given here (no

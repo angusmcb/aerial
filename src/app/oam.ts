@@ -3,6 +3,7 @@ import { maxarTitle, titleCaseForDisplay, withoutDates } from './title';
 // and the filter model for the footprint layer.
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl';
 import { PREVIEW_URL, STAC_URL, TITILER_URL, stacBbox } from '../stac';
+import URLS from './footprint-urls.json';
 import { sameBox, versions, type Bbox } from './captures';
 
 /** OAM's footprint archive (global-data.pmtiles on S3), as copied into R2 by
@@ -10,6 +11,15 @@ import { sameBox, versions, type Bbox } from './captures';
  * read by the map (archives.ts) and the search index from there. Archive z0-13. */
 export const FOOTPRINTS_PMTILES = 'https://buildings.angusmcb.com/footprints/global-data.pmtiles';
 export const FOOTPRINT_MAX_ZOOM = 13;
+/** Zooms 0-7 rebuilt from that archive (scripts/lowzoom_footprints.mjs),
+ * thinned to keep each tile's newest images and spread the rest over the
+ * map, instead of OAM's dropping of small footprints. Read in place of the archive's tiles up to
+ * LOWZOOM_MAX_ZOOM (archives.ts splice). Prototype: only with ?lowzoom in
+ * the page's URL, from the dev server's public/ folder. */
+export const LOWZOOM_PMTILES = new URLSearchParams(globalThis.location?.search ?? '').has('lowzoom')
+  ? new URL('/footprints-lowzoom.pmtiles', globalThis.location.href).href
+  : null;
+export const LOWZOOM_MAX_ZOOM = 7;
 /** Edge tiles (tiles-worker): z/x/y tiles from PMTiles archives, cached by Cloudflare. */
 export const EDGE_TILES = 'https://edge.angusmcb.com/tiles';
 export const FOOTPRINT_LAYER = 'globalcoverage';
@@ -54,8 +64,28 @@ export interface Footprint {
 
 const https = (u: unknown): string | null => (typeof u === 'string' && u ? u.replace(/^http:\/\//, 'https://') : null);
 
+const THUMB_RULES = URLS.thumbnails.map(([re, to]) => (u: string) => u.replace(new RegExp(re!), to!));
+/** A URL as the low-zoom tiles shorten it (footprint-urls.json): '~i:rest'
+ * for a known prefix. Anything else is returned as it is. */
+const expandPrefix = (u: string) => {
+  const m = /^~(\d+):/.exec(u);
+  const prefix = m && URLS.prefixes[Number(m[1])];
+  return prefix ? prefix + u.slice(m[0].length) : u;
+};
+/** The COG and thumbnail URLs of a footprint, from OAM's tiles (as they
+ * are) or the low-zoom tiles (shortened; a thumbnail '=j' is made from the
+ * COG URL by rule j). */
+export function expandUrls(uuid: unknown, thumbnail: unknown): { cog: unknown; thumbnail: unknown } {
+  const cog = typeof uuid === 'string' ? expandPrefix(uuid) : uuid;
+  if (typeof thumbnail !== 'string') return { cog, thumbnail };
+  const rule = /^=(\d+)$/.exec(thumbnail);
+  const made = rule && typeof cog === 'string' ? THUMB_RULES[Number(rule[1])]?.(cog) : undefined;
+  return { cog, thumbnail: made ?? expandPrefix(thumbnail) };
+}
+
 /** From a feature of OAM's global-data.pmtiles. */
 export function fromTileProps(p: Record<string, unknown>): Footprint {
+  const urls = expandUrls(p.uuid, p.thumbnail);
   return {
     id: String(p._id),
     collection: String(p.collection ?? 'openaerialmap'),
@@ -66,8 +96,8 @@ export function fromTileProps(p: Record<string, unknown>): Footprint {
     gsd: typeof p.gsd === 'number' ? gsdMetres(p.gsd) : null,
     license: String(p.license ?? ''),
     date: String(p.acquisition_end ?? ''),
-    thumbnail: https(p.thumbnail),
-    cogUrl: https(p.uuid),
+    thumbnail: https(urls.thumbnail),
+    cogUrl: https(urls.cog),
     assetName: String(p.asset_name ?? 'visual'),
     renderParams: p.render_params ? String(p.render_params) : null,
     fileSize: typeof p.file_size === 'number' ? p.file_size : null,

@@ -1,0 +1,17 @@
+{
+  "//": "How scripts/lowzoom_footprints.mjs shortens the COG (uuid) and thumbnail URLs in its tiles, and oam.ts expandUrls undoes it. A URL starting with prefixes[i] is written '~i:' and the rest; a thumbnail that thumbnails[j] makes from the COG URL is written '=j'. Only add to the ends of these lists: tiles already built use the indices.",
+  "prefixes": [
+    "https://oin-hotosm-prod.s3.us-east-1.amazonaws.com/",
+    "https://oin-hotosm-prod.s3.amazonaws.com/",
+    "http://oin-hotosm-prod.s3.amazonaws.com/",
+    "https://vantor-opendata.s3.amazonaws.com/events/",
+    "https://data.source.coop/planet/disasterdata/"
+  ],
+  "thumbnails": [
+    ["\\.tif$", ".png"],
+    ["\\.tif$", "_thumb.png"],
+    ["\\.tif$", ".jpg"],
+    ["_visual\\.tif$", "_thumbnail.png"],
+    ["/[^/]*\\.tif$", "/thumbnail.png"]
+  ]
+}
