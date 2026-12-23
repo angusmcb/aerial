@@ -1,7 +1,7 @@
 // The map: OpenFreeMap basemap, OAM footprints at every zoom, and a preview of
 // the selected images (each a 512 px placeholder, then TiTiler tiles).
 import { addProtocol, AttributionControl, LngLat, Map as MlMap, MercatorCoordinate, ScaleControl, setWorkerUrl, type ExpressionSpecification, type MapGeoJSONFeature, type LngLatBoundsLike, type MapSourceDataEvent, type VectorTileSource } from 'maplibre-gl';
-import { extent as buildingExtent, sourceUrl as archiveSourceUrl, tileUrl as archiveTileUrl, useEarlyReads, warm as warmBuildingTiles } from './archives';
+import { extent as buildingExtent, sourceUrl as archiveSourceUrl, splice, tileUrl as archiveTileUrl, useEarlyReads, warm as warmBuildingTiles } from './archives';
 import { pageReads } from './earlyreads';
 // MapLibre starts its worker from a file next to its own module, which a
 // Vite build doesn't copy (the built site would draw no map data). Its code
@@ -18,6 +18,8 @@ import {
   FOOTPRINT_LAYER,
   FOOTPRINT_MAX_ZOOM,
   FOOTPRINTS_PMTILES,
+  LOWZOOM_MAX_ZOOM,
+  LOWZOOM_PMTILES,
   PREVIEW_MIN_ZOOM,
   footprintFilter,
   nativeZoom,
@@ -399,6 +401,7 @@ export function createMapView(container: string, start: { center: [number, numbe
       // Read from the archive's copy in R2 (archives.ts), beginning with the
       // bytes the page's inline script has already asked for.
       useEarlyReads(FOOTPRINTS_PMTILES, pageReads());
+      if (LOWZOOM_PMTILES) splice(FOOTPRINTS_PMTILES, LOWZOOM_PMTILES, LOWZOOM_MAX_ZOOM);
       map.addSource('footprints', {
         type: 'vector',
         // Straight to the tiles, with the archive's zooms given here (no
@@ -647,19 +650,23 @@ export function createMapView(container: string, start: { center: [number, numbe
           'fill-color': BUILDING,
           'fill-antialias': false,
           // Sparse detections can round to a fraction of zero in occupied cells.
-          'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.25, 0.02, 0.6, 0.15, 0.85],
+          'fill-opacity': ['interpolate', ['linear'], ['number', ['get', 'frac'], 0], 0, 0.08, 0.02, 0.21, 0.15, 0.38],
         },
       }, fill);
     });
     const src = { source: id, 'source-layer': 'buildings' } as const;
-    map.addLayer({ id: fill, type: 'fill', ...src, layout, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.18 } }, firstSymbol());
+    map.addLayer({ id: fill, type: 'fill', ...src, layout, paint: { 'fill-color': BUILDING, 'fill-opacity': 0.08 } }, firstSymbol());
     map.addLayer(
       {
         id: line,
         type: 'line',
         ...src,
         layout,
-        paint: { 'line-color': BUILDING, 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.6, 18, 2] },
+        paint: {
+          'line-color': BUILDING,
+          'line-opacity': 0.95,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.5, 18, 1.7],
+        },
       },
       firstSymbol(),
     );

@@ -1,3 +1,6 @@
 node_modules/
 dist/
 .DS_Store
+
+# Prototype: built by scripts/lowzoom_footprints.mjs, served by the dev server for ?lowzoom
+public/footprints-lowzoom.pmtiles

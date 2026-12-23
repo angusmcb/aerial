@@ -12,6 +12,15 @@
     <meta name="description" content="An alternative interface for OpenAerialMap's high-resolution drone and satellite imagery, with building outlines detected by my own model." />
   </head>
   <body>
+    <template id="webgl-error">
+      <main class="map-error">
+        <div role="alert">
+          <h1>This map needs WebGL 2</h1>
+          <p>Your browser couldn’t start WebGL 2, the graphics technology this map uses to display aerial imagery.</p>
+          <p>Try updating your browser or turning on hardware acceleration in its settings, then reload this page. If that doesn’t help, try another browser or device.</p>
+        </div>
+      </main>
+    </template>
     <div class="layout">
       <aside id="sidebar">
         <p class="intro">High resolution OpenAerialMap imagery for humanitarians, including building detections <span class="intro-sign">– <a href="https://angusmcb.com">Angus</a></span></p>

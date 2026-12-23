@@ -102,7 +102,18 @@ export const tileUrl = (url: string) => `${SCHEME}${url}/{z}/{x}/{y}`;
 /** Tiles fetched ahead of MapLibre (warm), each handed over once. */
 const warmed = new Map<string, Promise<ArrayBuffer | undefined>>();
 const tileKey = (url: string, z: number, x: number, y: number) => `${url}/${z}/${x}/${y}`;
+/** Archives whose low zooms come from another archive (splice). */
+const splices = new Map<string, { from: string; maxZoom: number }>();
+/** Serve `url`'s tiles up to `maxZoom` from the archive at `from` (same
+ * layers and properties): the footprints' rebuilt low zooms. Before the map
+ * asks for any of them. */
+export function splice(url: string, from: string, maxZoom: number): void {
+  splices.set(url, { from, maxZoom });
+  archive(from);
+}
 async function tile(url: string, z: number, x: number, y: number, signal?: AbortSignal): Promise<ArrayBuffer | undefined> {
+  const s = splices.get(url);
+  if (s && z <= s.maxZoom) url = s.from;
   const r = await archive(url).pmtiles.getZxy(z, x, y, signal);
   return r?.data;
 }
